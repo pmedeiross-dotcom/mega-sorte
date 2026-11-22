@@ -5,7 +5,17 @@
  */
 
 import { isGamePlausible } from './plausibilityFilter';
+import { createHistoricalPredicate } from './historicalExclusion';
 import type { PortfolioStructuralMetrics } from './hybridCoverageStrategy';
+import type { HistoricalExclusionMode, HistoricalScoringConfig } from '../types';
+import {
+  DEFAULT_HISTORICAL_SCORING_CONFIG,
+  getMegaSenaHistoricalIndex,
+  getRecentWindowCounts,
+  HistoricalTernoQuadraIndex,
+  RecentWindowCacheEntry,
+  scoreCandidateHistoricalFast
+} from './historicalTernoQuadraEngine';
 
 export interface PortfolioCoverageMetrics {
   totalGames: number;
@@ -172,62 +182,131 @@ export function generateCombinatorialPortfolio(
     useStructuralPlausibility?: boolean;
     candidatesPerTicket?: number;
     subPoolNumbers?: number[];
+    historicalExclusionMode?: HistoricalExclusionMode;
+    extraHistoricalDraws?: number[][];
+    historicalScoring?: Partial<HistoricalScoringConfig>;
+    historicalIndex?: HistoricalTernoQuadraIndex;
   }
 ): number[][] {
   const betSize = Math.max(6, Math.min(15, options?.betSize ?? 6));
   const maxNum = options?.maxNum ?? 60;
   const usePlausibility = Boolean(options?.useStructuralPlausibility);
   const safeSize = Math.max(1, Math.min(500, portfolioSize));
-  const candidatesPerTicket = options?.candidatesPerTicket ?? (safeSize <= 100 ? 320 : 180);
+  const exclusionMode: HistoricalExclusionMode = options?.historicalExclusionMode ?? 'off';
+  const useHistFilter = exclusionMode !== 'off';
+  const baseCandidates = options?.candidatesPerTicket ?? (safeSize <= 100 ? 320 : 180);
+  const candidatesPerTicket = useHistFilter && betSize >= 7
+    ? Math.max(baseCandidates, 650)
+    : baseCandidates;
+  const histFilter = createHistoricalPredicate(
+    maxNum === 50 ? 'maismilionaria' : 'megasena',
+    exclusionMode,
+    options?.extraHistoricalDraws
+  );
+
+  const resolvedHistConfig: HistoricalScoringConfig = {
+    ...DEFAULT_HISTORICAL_SCORING_CONFIG,
+    ...(options?.historicalScoring || {})
+  };
+  const useHistScoring =
+    maxNum === 60 &&
+    Boolean(options?.historicalScoring) &&
+    (resolvedHistConfig.enableTernoAnalysis || resolvedHistConfig.enableQuadraAnalysis);
+  const histIndex = useHistScoring
+    ? (options?.historicalIndex ?? getMegaSenaHistoricalIndex(undefined, options?.extraHistoricalDraws))
+    : undefined;
+  const histRecentEntry: RecentWindowCacheEntry | undefined =
+    useHistScoring && histIndex && resolvedHistConfig.enableRecentAnalysis
+      ? getRecentWindowCounts(histIndex, resolvedHistConfig.recentWindowSize)
+      : undefined;
 
   const activePool =
     options?.subPoolNumbers && options.subPoolNumbers.length >= betSize
       ? Array.from(new Set(options.subPoolNumbers.filter(n => n >= 1 && n <= maxNum))).sort((a, b) => a - b)
       : Array.from({ length: maxNum }, (_, i) => i + 1);
 
-  const pairSeen = new Uint16Array((maxNum + 1) * (maxNum + 1));
-  const tripleCounts = new Map<number, number>();
-  const numFreq = new Uint16Array(maxNum + 1);
-  const usedTickets = new Set<string>();
+  const stride1 = maxNum + 1;
+  const pairSeen = new Uint16Array(stride1 * stride1);
+  const tripleCounts = new Uint16Array(stride1 * stride1 * stride1);
+  const numFreq = new Uint16Array(stride1);
+  const usedMaskMap = new Map<number, number[]>();
   const games: number[][] = [];
 
   const targetPerNum = (safeSize * betSize) / activePool.length;
-  const baseOrder = [...activePool];
+  const poolLen = activePool.length;
+  const poolScores = new Float64Array(poolLen);
+  const poolUsedFlags = new Uint8Array(poolLen);
+  const scratchPool = new Int32Array(poolLen);
+
+  const isMaskUsed = (lo: number, hi: number): boolean => {
+    const list = usedMaskMap.get(lo);
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] === hi) return true;
+    }
+    return false;
+  };
+
+  const markMaskUsed = (lo: number, hi: number) => {
+    const list = usedMaskMap.get(lo);
+    if (list) list.push(hi);
+    else usedMaskMap.set(lo, [hi]);
+  };
 
   const drawFromActivePool = (): number[] => {
-    const copy = [...activePool];
+    for (let i = 0; i < poolLen; i++) scratchPool[i] = activePool[i];
+    const chosen: number[] = new Array(betSize);
     for (let i = 0; i < betSize; i++) {
-      const j = i + Math.floor(Math.random() * (copy.length - i));
-      const tmp = copy[i];
-      copy[i] = copy[j];
-      copy[j] = tmp;
+      const j = i + Math.floor(Math.random() * (poolLen - i));
+      const val = scratchPool[j];
+      scratchPool[j] = scratchPool[i];
+      chosen[i] = val;
     }
-    return copy.slice(0, betSize).sort((a, b) => a - b);
+    chosen.sort((a, b) => a - b);
+    return chosen;
   };
 
   for (let g = 0; g < safeSize; g++) {
     let bestCombo: number[] = [];
+    let bestLo = 0;
+    let bestHi = 0;
     let bestScore = -1e12;
 
     for (let c = 0; c < candidatesPerTicket; c++) {
-      // Ordena priorizando dezenas menos usadas até o momento + ruído controlado
-      const ranked = [...baseOrder].sort(
-        (a, b) => numFreq[a] - numFreq[b] + (Math.random() - 0.5) * 1.8
-      );
-      const combo = ranked.slice(0, betSize).sort((a, b) => a - b);
+      for (let i = 0; i < poolLen; i++) {
+        poolScores[i] = numFreq[activePool[i]] + (Math.random() - 0.5) * 1.8;
+        poolUsedFlags[i] = 0;
+      }
+      const combo: number[] = new Array(betSize);
+      for (let pick = 0; pick < betSize; pick++) {
+        let bestIdx = -1;
+        let bestVal = 1e18;
+        for (let i = 0; i < poolLen; i++) {
+          if (poolUsedFlags[i] === 0 && poolScores[i] < bestVal) {
+            bestVal = poolScores[i];
+            bestIdx = i;
+          }
+        }
+        poolUsedFlags[bestIdx] = 1;
+        combo[pick] = activePool[bestIdx];
+      }
+      combo.sort((a, b) => a - b);
 
       if (usePlausibility && c < candidatesPerTicket - 15 && !isGamePlausible(combo, 'megasena')) {
         continue;
       }
 
-      const key = combo.join('-');
-      if (usedTickets.has(key)) continue;
+      const [cLo, cHi] = encodeMask60(combo);
+      if (isMaskUsed(cLo, cHi)) continue;
+      if (useHistFilter && histFilter.isExcluded(combo, 0)) continue;
 
       let newPairs = 0;
       let pairCollisionPenalty = 0;
       for (let i = 0; i < betSize; i++) {
+        const ci = combo[i];
+        const rowOffset = ci * stride1;
         for (let j = i + 1; j < betSize; j++) {
-          const cnt = pairSeen[combo[i] * (maxNum + 1) + combo[j]];
+          const cnt = pairSeen[rowOffset + combo[j]];
           if (cnt === 0) newPairs += 1;
           else pairCollisionPenalty += cnt * cnt;
         }
@@ -237,10 +316,11 @@ export function generateCombinatorialPortfolio(
       let tripleCollisionPenalty = 0;
       if (betSize <= 9) {
         for (let i = 0; i < betSize; i++) {
+          const ci = combo[i];
           for (let j = i + 1; j < betSize; j++) {
+            const ab = (ci * stride1 + combo[j]) * stride1;
             for (let l = j + 1; l < betSize; l++) {
-              const code = (combo[i] << 12) | (combo[j] << 6) | combo[l];
-              const tCnt = tripleCounts.get(code) || 0;
+              const tCnt = tripleCounts[ab + combo[l]];
               if (tCnt === 0) newTriples++;
               else tripleCollisionPenalty += tCnt * tCnt;
             }
@@ -254,16 +334,44 @@ export function generateCombinatorialPortfolio(
         freqImbalance += diff * diff;
       }
 
+      const histTripleTieBreaker = useHistFilter ? histFilter.countHistoricalTriples(combo) * 0.12 : 0;
+      const histIntegratedBonus =
+        useHistScoring && histIndex
+          ? scoreCandidateHistoricalFast(combo, histIndex, resolvedHistConfig, histRecentEntry).historicalTotalScore * 0.55
+          : 0;
+
       const score =
         newPairs * 25 +
         newTriples * 10 -
         pairCollisionPenalty * 6 -
         tripleCollisionPenalty * 14 -
-        freqImbalance * 3.5;
+        freqImbalance * 3.5 -
+        histTripleTieBreaker +
+        histIntegratedBonus;
 
       if (score > bestScore) {
         bestScore = score;
         bestCombo = combo;
+        bestLo = cLo;
+        bestHi = cHi;
+      }
+    }
+
+    if (bestCombo.length !== betSize && useHistFilter) {
+      for (const tier of [1, 2, 3] as const) {
+        let foundTier = false;
+        for (let c = 0; c < 240; c++) {
+          const cand = drawFromActivePool();
+          const [fLo, fHi] = encodeMask60(cand);
+          if (isMaskUsed(fLo, fHi)) continue;
+          if (histFilter.isExcluded(cand, tier)) continue;
+          bestCombo = cand;
+          bestLo = fLo;
+          bestHi = fHi;
+          foundTier = true;
+          break;
+        }
+        if (foundTier) break;
       }
     }
 
@@ -272,32 +380,36 @@ export function generateCombinatorialPortfolio(
       while (guard < 250) {
         guard++;
         const fallback = drawFromActivePool();
-        const key = fallback.join('-');
-        if (!usedTickets.has(key)) {
+        const [fLo, fHi] = encodeMask60(fallback);
+        if (!isMaskUsed(fLo, fHi) && (!useHistFilter || !histFilter.isExcluded(fallback, 2))) {
           bestCombo = fallback;
+          bestLo = fLo;
+          bestHi = fHi;
           break;
         }
       }
       if (bestCombo.length !== betSize) {
         bestCombo = drawFromActivePool();
+        [bestLo, bestHi] = encodeMask60(bestCombo);
       }
     }
 
-    usedTickets.add(bestCombo.join('-'));
+    markMaskUsed(bestLo, bestHi);
     games.push(bestCombo);
 
     for (let i = 0; i < betSize; i++) {
       numFreq[bestCombo[i]]++;
+      const rowOffset = bestCombo[i] * stride1;
       for (let j = i + 1; j < betSize; j++) {
-        pairSeen[bestCombo[i] * (maxNum + 1) + bestCombo[j]]++;
+        pairSeen[rowOffset + bestCombo[j]]++;
       }
     }
     if (betSize <= 9) {
       for (let i = 0; i < betSize; i++) {
         for (let j = i + 1; j < betSize; j++) {
+          const ab = (bestCombo[i] * stride1 + bestCombo[j]) * stride1;
           for (let l = j + 1; l < betSize; l++) {
-            const code = (bestCombo[i] << 12) | (bestCombo[j] << 6) | bestCombo[l];
-            tripleCounts.set(code, (tripleCounts.get(code) || 0) + 1);
+            tripleCounts[ab + bestCombo[l]]++;
           }
         }
       }

@@ -65,6 +65,7 @@ export interface Bet {
   advancedMetrics?: AdvancedBetMetrics;
   userId?: string;
   isCloudSynced?: boolean;
+  isFavorite?: boolean;
 }
 
 export interface TernoBoostProfile {
@@ -83,6 +84,24 @@ export interface TernoBoostProfile {
   avgPrimesCount: number;
   topPairs: Array<[number, number]>;
   updatedAt: number;
+}
+
+export type HistoricalExclusionMode =
+  | 'no_quadra_no_terno_recent'
+  | 'no_quadra_all'
+  | 'no_quina_all'
+  | 'off';
+
+export type RecentHistoryWindowSize = 10 | 20 | 30 | 62 | 100;
+
+export interface HistoricalScoringConfig {
+  enableTernoAnalysis: boolean;
+  enableQuadraAnalysis: boolean;
+  enableRecentAnalysis: boolean;
+  recentWindowSize: RecentHistoryWindowSize;
+  ternoWeightPct: number;
+  quadraWeightPct: number;
+  penalizeReincidence: boolean;
 }
 
 export interface GeneratorLogic {
@@ -111,6 +130,10 @@ export interface GeneratorLogic {
   portfolioSubPoolSize?: number;
   // Filtro de Plausibilidade Histórica (Centralizar nos clusters de máxima densidade)
   strictPlausibilityFilter?: boolean;
+  // Filtro Anti-Repetição Histórica (ignora candidatos que já fizeram Sena/Quina/Quadra/Terno)
+  historicalExclusionMode?: HistoricalExclusionMode;
+  // Pontuação Histórica Integrada de Ternos e Quadras (critério secundário de diversificação)
+  historicalScoring?: HistoricalScoringConfig;
   // Reforço Estatístico a partir de Simulações de Backtesting que acertaram Terno (3+ dezenas)
   useTernoStatsBoost?: boolean;
   ternoBoostProfile?: TernoBoostProfile;

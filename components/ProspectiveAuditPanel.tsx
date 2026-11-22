@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Lock,
@@ -18,9 +18,10 @@ import {
   GitCompare,
   RefreshCw,
   Check,
-  XCircle
+  XCircle,
+  Grid3X3
 } from 'lucide-react';
-import { GeneratorLogic, OfficialDrawResult } from '../types';
+import { GeneratorLogic, OfficialDrawResult, RecentHistoryWindowSize } from '../types';
 import { generatePortfolioWithRules } from '../utils/lotteryRules';
 import { exportProspectiveAuditPdf } from '../utils/comparatorPdfExport';
 import {
@@ -43,11 +44,14 @@ import {
 } from '../utils/hybridCoverageStrategy';
 import {
   ChronologicalBacktestReport,
+  HistoricalABCDFactorsReport,
   runChronologicalPortfolioBacktest,
+  runHistoricalFactorWalkForwardComparison,
   runThreeWayPairedBenchmark,
   ThreeWayBenchmarkReport
 } from '../utils/hybridBenchmarkEngine';
 import { BET_COST_BY_SIZE_MEGA } from '../utils/probabilityEngine';
+import { getHistoricalDrawsForBacktest } from '../utils/backtestingEngine';
 
 interface ProspectiveAuditPanelProps {
   logicOptions: GeneratorLogic;
@@ -57,7 +61,7 @@ interface ProspectiveAuditPanelProps {
 
 const STORAGE_KEY = 'mega_sorte_prospective_ledger_v1';
 
-type AuditSectionTab = 'prospective' | 'benchmark3way' | 'walkforward';
+type AuditSectionTab = 'prospective' | 'benchmark3way' | 'walkforward' | 'benchmark_tq';
 type StrategyAuditChoice = 'combinatorial_cover' | 'hybrid_combinatorial' | 'combinatorial_plausible' | 'classic_dedup';
 
 export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
@@ -101,9 +105,27 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
   const [benchmarkReport, setBenchmarkReport] = useState<ThreeWayBenchmarkReport | null>(null);
 
   // Estado do Backtest Cronológico Walk-Forward (Seção 10)
+  const totalAvailableContests = useMemo(
+    () => getHistoricalDrawsForBacktest('megasena', latestOfficialDraw).length,
+    [latestOfficialDraw]
+  );
+  const [walkForwardWindow, setWalkForwardWindow] = useState<'all' | 500 | 100>('all');
   const [isRunningWalkForward, setIsRunningWalkForward] = useState(false);
-  const [walkForwardProgress, setWalkForwardProgress] = useState<{ done: number; total: number }>({ done: 0, total: 62 });
+  const [walkForwardProgress, setWalkForwardProgress] = useState<{ done: number; total: number }>({
+    done: 0,
+    total: totalAvailableContests
+  });
   const [walkForwardReport, setWalkForwardReport] = useState<ChronologicalBacktestReport | null>(null);
+  const walkForwardAbortRef = useRef<AbortController | null>(null);
+
+  // Estado da Comparação Walk-Forward A/B/C/D (Ternos & Quadras)
+  const [tqWindow, setTqWindow] = useState<100 | 250 | 500>(100);
+  const [tqTicketCount, setTqTicketCount] = useState<number>(15);
+  const [tqRecentWindow, setTqRecentWindow] = useState<RecentHistoryWindowSize>(62);
+  const [isRunningTqAbcd, setIsRunningTqAbcd] = useState(false);
+  const [tqProgress, setTqProgress] = useState<{ done: number; total: number }>({ done: 0, total: 100 });
+  const [tqReport, setTqReport] = useState<HistoricalABCDFactorsReport | null>(null);
+  const tqAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     try {
@@ -434,8 +456,14 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
   };
 
   const handleRunChronologicalBacktest = async () => {
+    const requestedMax =
+      walkForwardWindow === 'all'
+        ? totalAvailableContests
+        : Math.min(walkForwardWindow, totalAvailableContests);
+    const controller = new AbortController();
+    walkForwardAbortRef.current = controller;
     setIsRunningWalkForward(true);
-    setWalkForwardProgress({ done: 0, total: 62 });
+    setWalkForwardProgress({ done: 0, total: requestedMax });
     try {
       const safeSize = Math.max(5, Math.min(200, Number(ticketCount) || 78));
       const report = await runChronologicalPortfolioBacktest({
@@ -443,14 +471,64 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
         betSize: auditBetSize,
         ticketPrice: activeTicketPrice,
         baseSeed: benchmarkSeed,
-        candidatesPerTicket: 160,
+        maxContests: walkForwardWindow === 'all' ? undefined : requestedMax,
         latestOfficialDraw,
+        signal: controller.signal,
         onProgress: (done, total) => setWalkForwardProgress({ done, total })
       });
       setWalkForwardReport(report);
+    } catch (err: unknown) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        throw err;
+      }
     } finally {
+      if (walkForwardAbortRef.current === controller) {
+        walkForwardAbortRef.current = null;
+      }
       setIsRunningWalkForward(false);
     }
+  };
+
+  const handleCancelChronologicalBacktest = () => {
+    walkForwardAbortRef.current?.abort();
+  };
+
+  const handleRunTqAbcdBacktest = async () => {
+    const requestedMax = Math.min(tqWindow, totalAvailableContests);
+    const controller = new AbortController();
+    tqAbortRef.current = controller;
+    setIsRunningTqAbcd(true);
+    setTqProgress({ done: 0, total: requestedMax });
+    try {
+      const safeSize = Math.max(5, Math.min(100, Number(tqTicketCount) || 15));
+      const report = await runHistoricalFactorWalkForwardComparison({
+        ticketCount: safeSize,
+        betSize: auditBetSize,
+        ticketPrice: activeTicketPrice,
+        baseSeed: benchmarkSeed,
+        maxContests: requestedMax,
+        recentWindowSize: tqRecentWindow,
+        enableRecentAnalysis: true,
+        penalizeReincidence: true,
+        latestOfficialDraw,
+        signal: controller.signal,
+        onProgress: (done, total) => setTqProgress({ done, total })
+      });
+      setTqReport(report);
+    } catch (err: unknown) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        throw err;
+      }
+    } finally {
+      if (tqAbortRef.current === controller) {
+        tqAbortRef.current = null;
+      }
+      setIsRunningTqAbcd(false);
+    }
+  };
+
+  const handleCancelTqAbcd = () => {
+    tqAbortRef.current?.abort();
   };
 
   const handleClearSynthetic = () => {
@@ -646,12 +724,13 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
           </div>
         </div>
 
-        {/* Navegação clara entre os 3 ambientes científicos */}
+        {/* Navegação clara entre os ambientes científicos */}
         <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
           {[
             { id: 'prospective' as const, label: '1. Auditoria Prospectiva Real (SHA-256)', icon: <Lock size={14} /> },
             { id: 'benchmark3way' as const, label: '2. Benchmark 3 Vias (Híbrida × Pura × Aleatória)', icon: <GitCompare size={14} /> },
-            { id: 'walkforward' as const, label: '3. Backtest Cronológico Walk-Forward', icon: <History size={14} /> }
+            { id: 'walkforward' as const, label: '3. Backtest Cronológico Walk-Forward', icon: <History size={14} /> },
+            { id: 'benchmark_tq' as const, label: '4. Comparação A/B/C/D (Ternos & Quadras)', icon: <Grid3X3 size={14} /> }
           ].map(t => (
             <button
               key={t.id}
@@ -1426,31 +1505,82 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
                 Avaliação sequencial em ordem crescente de concurso usando exclusivamente sorteios oficiais arquivados com causalidade estrita (&lt; t).
               </p>
             </div>
-            <span className="px-3 py-1 rounded-xl bg-amber-50 text-amber-900 border border-amber-200 text-[11px] font-black">
-              Histórico Detalhado Local: 62 concursos
+            <span className="px-3 py-1 rounded-xl bg-emerald-50 text-emerald-900 border border-emerald-200 text-[11px] font-black">
+              Histórico Oficial Completo: {totalAvailableContests.toLocaleString('pt-BR')} concursos
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-            <div className="text-xs text-slate-700 space-y-1">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+            <div className="text-xs text-slate-700 space-y-1.5">
               <p>
-                Executa <strong>Híbrida × Cobertura Pura × Aleatória</strong> com <strong>{ticketCount} jogos de {auditBetSize} dezenas</strong> por concurso ao longo dos concursos oficiais detalhados disponíveis.
+                Executa <strong>Híbrida × Cobertura Pura × Aleatória</strong> com <strong>{ticketCount} jogos de {auditBetSize} dezenas</strong> por concurso ao longo de{' '}
+                <strong>
+                  {walkForwardWindow === 'all'
+                    ? `todos os ${totalAvailableContests.toLocaleString('pt-BR')} concursos oficiais disponíveis`
+                    : `os últimos ${Math.min(walkForwardWindow, totalAvailableContests).toLocaleString('pt-BR')} concursos`}
+                </strong>.
               </p>
-              <p className="text-[11px] text-slate-500">
-                Seed Base: <span className="font-mono font-bold">{benchmarkSeed}</span> • Custo por concurso: R$ {(ticketCount * activeTicketPrice).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-              </p>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                <span>
+                  Seed Base: <span className="font-mono font-bold">{benchmarkSeed}</span> • Custo por concurso: R$ {(ticketCount * activeTicketPrice).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </span>
+                <label className="inline-flex items-center gap-1.5 font-bold text-slate-700">
+                  <span>Janela:</span>
+                  <select
+                    value={String(walkForwardWindow)}
+                    disabled={isRunningWalkForward}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setWalkForwardWindow(val === 'all' ? 'all' : (Number(val) as 500 | 100));
+                    }}
+                    className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-800 outline-none cursor-pointer disabled:opacity-50"
+                  >
+                    <option value="all">Todos ({totalAvailableContests.toLocaleString('pt-BR')} concursos)</option>
+                    <option value="500">Últimos 500 concursos</option>
+                    <option value="100">Últimos 100 concursos</option>
+                  </select>
+                </label>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={handleRunChronologicalBacktest}
-              disabled={isRunningWalkForward}
-              className="py-2.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs cursor-pointer disabled:opacity-50"
-            >
-              {isRunningWalkForward
-                ? `Avaliando (${walkForwardProgress.done}/${walkForwardProgress.total})...`
-                : 'Executar Walk-Forward Histórico'}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {isRunningWalkForward && (
+                <button
+                  type="button"
+                  onClick={handleCancelChronologicalBacktest}
+                  className="py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-black text-xs cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleRunChronologicalBacktest}
+                disabled={isRunningWalkForward}
+                className="py-2.5 px-5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-black text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isRunningWalkForward
+                  ? `Avaliando (${walkForwardProgress.done.toLocaleString('pt-BR')}/${walkForwardProgress.total.toLocaleString('pt-BR')})...`
+                  : 'Executar Walk-Forward Histórico'}
+              </button>
+            </div>
           </div>
+
+          {isRunningWalkForward && (
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                <span>Processando concursos oficiais em ordem cronológica...</span>
+                <span className="font-mono font-black text-emerald-700">
+                  {walkForwardProgress.done.toLocaleString('pt-BR')} / {walkForwardProgress.total.toLocaleString('pt-BR')} ({Math.round((walkForwardProgress.done / Math.max(1, walkForwardProgress.total)) * 100)}%)
+                </span>
+              </div>
+              <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-600 transition-all duration-150"
+                  style={{ width: `${Math.min(100, (walkForwardProgress.done / Math.max(1, walkForwardProgress.total)) * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           {walkForwardReport && (
             <div className="space-y-4">
@@ -1470,8 +1600,232 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
                   walkForwardReport.comparisons.hybridVsPure,
                   walkForwardReport.comparisons.pureVsRandom
                 ]}
-                subtitle={`Walk-Forward #${walkForwardReport.startContest} a #${walkForwardReport.endContest} (${walkForwardReport.contestsEvaluated} concursos reais avaliados) • Custo por estratégia: R$ ${walkForwardReport.hybrid.totalCost.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+                subtitle={`Walk-Forward #${walkForwardReport.startContest} a #${walkForwardReport.endContest} (${walkForwardReport.contestsEvaluated.toLocaleString('pt-BR')} concursos reais avaliados) • Custo por estratégia: R$ ${walkForwardReport.hybrid.totalCost.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
               />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SEÇÃO 4: WALK-FORWARD A/B/C/D (TERNOS & QUADRAS NA HÍBRIDA)           */}
+      {/* ===================================================================== */}
+      {sectionTab === 'benchmark_tq' && (
+        <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-sm space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+                <Grid3X3 size={18} className="text-cyan-700" />
+                <span>Auditoria Comparativa A/B/C/D — Ternos &amp; Quadras (Walk-Forward)</span>
+              </h3>
+              <p className="text-xs text-slate-500">
+                Testa em paralelo, sem vazamento futuro (&lt; t) e com orçamento/seed idênticos: <strong>A</strong> (Híbrida sem T/Q), <strong>B</strong> (+ Ternos), <strong>C</strong> (+ Quadras) e <strong>D</strong> (+ Ternos &amp; Quadras 55/45).
+              </p>
+            </div>
+            <span className="px-3 py-1 rounded-xl bg-cyan-50 text-cyan-900 border border-cyan-200 text-[11px] font-black">
+              Causalidade Estrita (&lt; t)
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end bg-slate-50 p-4 rounded-2xl border border-slate-200">
+            <div>
+              <label className="text-xs font-black text-slate-700 block mb-1">Concursos Walk-Forward</label>
+              <select
+                value={tqWindow}
+                disabled={isRunningTqAbcd}
+                onChange={e => setTqWindow(Number(e.target.value) as 100 | 250 | 500)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black text-slate-900 bg-white"
+              >
+                <option value={100}>Últimos 100 concursos</option>
+                <option value={250}>Últimos 250 concursos</option>
+                <option value={500}>Últimos 500 concursos</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-black text-slate-700 block mb-1">Jogos / Concurso</label>
+              <input
+                type="number"
+                min={5}
+                max={78}
+                disabled={isRunningTqAbcd}
+                value={tqTicketCount}
+                onChange={e => setTqTicketCount(Math.max(5, Math.min(78, Number(e.target.value) || 15)))}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black text-slate-900 bg-white"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-black text-slate-700 block mb-1">Dezenas / Jogo</label>
+              <select
+                value={auditBetSize}
+                disabled={isRunningTqAbcd}
+                onChange={e => setAuditBetSize(Number(e.target.value) as 6 | 7 | 8)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black text-slate-900 bg-white"
+              >
+                <option value={6}>6 dezenas</option>
+                <option value={7}>7 dezenas</option>
+                <option value={8}>8 dezenas</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs font-black text-slate-700 block mb-1">Janela Recente</label>
+              <select
+                value={tqRecentWindow}
+                disabled={isRunningTqAbcd}
+                onChange={e => setTqRecentWindow(Number(e.target.value) as RecentHistoryWindowSize)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-black text-slate-900 bg-white"
+              >
+                {[10, 20, 30, 62, 100].map(w => (
+                  <option key={w} value={w}>{w} concursos</option>
+                ))}
+              </select>
+            </div>
+            <div className="flex items-center gap-2">
+              {isRunningTqAbcd && (
+                <button
+                  type="button"
+                  onClick={handleCancelTqAbcd}
+                  className="py-2 px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-black text-xs cursor-pointer"
+                >
+                  Parar
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleRunTqAbcdBacktest}
+                disabled={isRunningTqAbcd}
+                className="w-full py-2 px-4 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white font-black text-xs cursor-pointer disabled:opacity-50"
+              >
+                {isRunningTqAbcd
+                  ? `Rodando (${tqProgress.done}/${tqProgress.total})...`
+                  : 'Executar A/B/C/D'}
+              </button>
+            </div>
+          </div>
+
+          {isRunningTqAbcd && (
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                <span>Avaliando 4 variantes em ordem cronológica estrita...</span>
+                <span className="font-mono font-black text-cyan-700">
+                  {tqProgress.done}/{tqProgress.total} ({Math.round((tqProgress.done / Math.max(1, tqProgress.total)) * 100)}%)
+                </span>
+              </div>
+              <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-cyan-600 transition-all duration-150"
+                  style={{ width: `${Math.min(100, (tqProgress.done / Math.max(1, tqProgress.total)) * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {tqReport && (
+            <div className="space-y-5">
+              <div className="bg-cyan-50/80 border border-cyan-200 rounded-2xl p-4 text-xs text-cyan-950 space-y-1.5">
+                <span className="font-black uppercase tracking-wider text-[10px] text-cyan-800 block">
+                  Conclusão Técnica — #{tqReport.startContest} a #{tqReport.endContest} ({tqReport.contestsEvaluated} concursos • {tqReport.ticketCount} jogos × {tqReport.betSize} dez.)
+                </span>
+                <p className="leading-relaxed">{tqReport.scientificConclusion}</p>
+              </div>
+
+              <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-900 text-white text-[11px]">
+                    <tr>
+                      <th className="p-3">Versão</th>
+                      <th className="p-3">Cobertura Pares / Trincas</th>
+                      <th className="p-3">Ternos Inéditos (Freq.)</th>
+                      <th className="p-3">Quadras Inéditas (Freq.)</th>
+                      <th className="p-3">Redundância (Jaccard / Overlap)</th>
+                      <th className="p-3">3+ Acertos (IC 95%)</th>
+                      <th className="p-3">T / Q / Qi / S</th>
+                      <th className="p-3">Tempo/Conc.</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 bg-white">
+                    {[
+                      tqReport.variants.A_no_hist,
+                      tqReport.variants.B_ternos_only,
+                      tqReport.variants.C_quadras_only,
+                      tqReport.variants.D_integrated_55_45
+                    ].map(v => (
+                      <tr key={v.variantId} className={v.variantId === 'D_integrated_55_45' ? 'bg-cyan-50/40 font-semibold' : 'hover:bg-slate-50/70'}>
+                        <td className="p-3 font-black text-slate-900">
+                          {v.strategyName}
+                          <span className="block text-[10px] font-normal text-slate-500">
+                            Custo: R$ {v.totalCost.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          </span>
+                        </td>
+                        <td className="p-3 font-mono text-slate-800">
+                          {v.avgPairCoveragePct.toFixed(2)}% P
+                          <span className="block text-[10px] text-slate-500">{v.avgTripleCoveragePct.toFixed(2)}% T</span>
+                        </td>
+                        <td className="p-3 font-mono text-slate-800">
+                          {v.avgUnseenTernosPct.toFixed(1)}%
+                          <span className="block text-[10px] text-slate-500">méd {v.avgTernoHistoricalFreq.toFixed(2)}x</span>
+                        </td>
+                        <td className="p-3 font-mono text-slate-800">
+                          {v.avgUnseenQuadrasPct.toFixed(2)}%
+                          <span className="block text-[10px] text-slate-500">méd {v.avgQuadraHistoricalFreq.toFixed(3)}x</span>
+                        </td>
+                        <td className="p-3 font-mono text-slate-700">
+                          J {v.avgMeanJaccard.toFixed(3)}
+                          <span className="block text-[10px] text-slate-500">Máx ovl: {v.avgMaxOverlap.toFixed(2)}</span>
+                        </td>
+                        <td className="p-3">
+                          <span className="font-black text-emerald-800">
+                            {v.rate3PlusPct.toFixed(1)}% ({v.contestsWith3Plus}/{v.simulationsCount})
+                          </span>
+                          <span className="block text-[10px] text-slate-500 font-mono">
+                            [{v.ci95_3Plus.lowPct.toFixed(1)}%, {v.ci95_3Plus.highPct.toFixed(1)}%]
+                          </span>
+                        </td>
+                        <td className="p-3 font-mono font-bold text-slate-900">
+                          {v.ternos}T • {v.quadras}Q • {v.quinas}Qi • {v.senas}S
+                        </td>
+                        <td className="p-3 font-mono text-slate-600">
+                          {v.avgExecutionMsPerContest.toFixed(1)} ms
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  tqReport.comparisons.dVsA,
+                  tqReport.comparisons.bVsA,
+                  tqReport.comparisons.cVsA,
+                  tqReport.comparisons.dVsB
+                ].map(cmp => (
+                  <div key={cmp.label} className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1.5 text-xs">
+                    <span className="font-black text-slate-900 block text-[11px]">{cmp.label}</span>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-600">McNemar 3+:</span>
+                      <strong className="font-mono">p = {cmp.mcnemar3Plus.pValue.toFixed(4)}</strong>
+                    </div>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-600">Δ Taxa 3+:</span>
+                      <strong className="font-mono">
+                        {cmp.zTest3Plus.diffPctPoints >= 0 ? '+' : ''}
+                        {cmp.zTest3Plus.diffPctPoints.toFixed(2)} p.p.
+                      </strong>
+                    </div>
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-600">V / E / D (3+):</span>
+                      <strong className="font-mono">
+                        {cmp.wdlPrizes3PlusCount.aWins}V / {cmp.wdlPrizes3PlusCount.ties}E / {cmp.wdlPrizes3PlusCount.bWins}D
+                      </strong>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-3.5 text-xs text-amber-950 flex items-start gap-2">
+                <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                <p>{tqReport.historicalLimitationNote}</p>
+              </div>
             </div>
           )}
         </div>

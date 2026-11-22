@@ -45,10 +45,19 @@ import {
   Wifi,
   WifiOff,
   BrainCircuit,
-  Trophy
+  Trophy,
+  Star,
+  ShieldCheck
 } from 'lucide-react';
 import { generateLuckyNumbersWithAI, analyzeBetHistory, generateBatchLuckyNumbersWithAI } from './services/geminiService';
-import { Bet, GeneratorLogic, OfficialDrawResult, LotteryType } from './types';
+import { Bet, GeneratorLogic, HistoricalExclusionMode, OfficialDrawResult, LotteryType, RecentHistoryWindowSize } from './types';
+import { isHistoricallyExcluded, getHistoricalArchiveCount, analyzeQuadraRecurrence } from './utils/historicalExclusion';
+import {
+  DEFAULT_HISTORICAL_SCORING_CONFIG,
+  analyzeGameTernosAndQuadras,
+  getMegaSenaHistoricalIndex,
+  PortfolioHistoricalAggregateSummary
+} from './utils/historicalTernoQuadraEngine';
 import { 
   validateGameAgainstRules, 
   generateGameWithRules, 
@@ -225,17 +234,30 @@ const App: React.FC = () => {
       includeCycleDezenas: true,
       multiplesOfThreeBalance: true,
       rowAndColDispersion: true,
-      // Estratégia de Cálculo Matemático (Padrão auditado: Cobertura Anti-Colisão)
-      calculationStrategy: 'combinatorial_cover',
+      // Estratégia de Cálculo Matemático (Padrão: Estratégia Híbrida)
+      calculationStrategy: 'hybrid_combinatorial',
       // Filtro de Plausibilidade Histórica (Centralizar nos clusters de máxima densidade)
       strictPlausibilityFilter: true,
+      // Filtro Anti-Repetição Histórica (Ignora Sena, Quina, Quadra em todos os concursos e Terno recente)
+      historicalExclusionMode: 'no_quadra_no_terno_recent',
       // Sub-Pool Combinatório opcional (60 = cobertura global padrão)
-      portfolioSubPoolSize: 60
+      portfolioSubPoolSize: 60,
+      // Indicador Integrado Histórico de Ternos e Quadras (secundário, não eliminatório)
+      historicalScoring: DEFAULT_HISTORICAL_SCORING_CONFIG
     };
     const savedV3 = localStorage.getItem(LOGIC_KEY);
     if (savedV3) {
       try {
-        return { ...defaults, ...JSON.parse(savedV3) };
+        const parsed = JSON.parse(savedV3);
+        return {
+          ...defaults,
+          ...parsed,
+          historicalExclusionMode: parsed.historicalExclusionMode || 'no_quadra_no_terno_recent',
+          historicalScoring: {
+            ...DEFAULT_HISTORICAL_SCORING_CONFIG,
+            ...(parsed.historicalScoring || {})
+          }
+        };
       } catch (e) { /* fallback */ }
     }
     const savedV2 = localStorage.getItem('mega_sorte_logic_v2');
@@ -245,8 +267,10 @@ const App: React.FC = () => {
         return {
           ...defaults,
           ...parsed,
-          calculationStrategy: 'combinatorial_cover',
-          portfolioSubPoolSize: 60
+          calculationStrategy: 'hybrid_combinatorial',
+          historicalExclusionMode: 'no_quadra_no_terno_recent',
+          portfolioSubPoolSize: 60,
+          historicalScoring: DEFAULT_HISTORICAL_SCORING_CONFIG
         };
       } catch (e) { /* fallback */ }
     }
@@ -254,8 +278,11 @@ const App: React.FC = () => {
   });
 
   const [generationModeTab, setGenerationModeTab] = useState<'portfolio' | 'single' | 'ai'>('portfolio');
-  const [portfolioBatchSize, setPortfolioBatchSize] = useState<number>(78);
+  const [portfolioBatchSize, setPortfolioBatchSize] = useState<number>(10);
   const [showBoardDetails, setShowBoardDetails] = useState<boolean>(false);
+  const [showLiveQuadraDetails, setShowLiveQuadraDetails] = useState<boolean>(false);
+  const [liveDetailTab, setLiveDetailTab] = useState<'quadras' | 'ternos'>('quadras');
+  const [showHistoricalTqConfig, setShowHistoricalTqConfig] = useState<boolean>(false);
   const [showExperimentalStrategies, setShowExperimentalStrategies] = useState<boolean>(false);
   const [showManualRules, setShowManualRules] = useState<boolean>(false);
   const [lastBatchCoverage, setLastBatchCoverage] = useState<{
@@ -271,6 +298,7 @@ const App: React.FC = () => {
     subPoolSize?: number;
     seedUsed?: number;
     pctSum160to240?: number;
+    historicalReport?: PortfolioHistoricalAggregateSummary;
   } | null>(null);
 
   // Sorteios de referência de conferência independentes para Mega-Sena, +Milionária e Lotofácil
@@ -308,9 +336,11 @@ const App: React.FC = () => {
   // Filtros de histórico
   const [filterType, setFilterType] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'hits_desc' | 'hits_best_past' | 'hits_asc' | 'sum_desc' | 'sum_asc'>('newest');
+  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest' | 'hits_desc' | 'hits_best_past' | 'hits_asc' | 'sum_desc' | 'sum_asc' | 'quads_unseen_desc' | 'quads_repeated_desc'>('newest');
   const [historyMinHits, setHistoryMinHits] = useState<'all' | '1plus' | '2plus' | '3plus' | '4plus' | '5plus' | '11plus' | '12plus' | '13plus' | '14plus'>('all');
   const [onlyPrizes, setOnlyPrizes] = useState<boolean>(false);
+  const [onlyFavorites, setOnlyFavorites] = useState<boolean>(false);
+  const [onlyUnseenQuads, setOnlyUnseenQuads] = useState<boolean>(false);
   const [checkerHitsFilter, setCheckerHitsFilter] = useState<
     'all' | '3plus' | '3' | '4' | '5' | '6' | '11plus' | '11' | '12' | '13' | '14' | '15'
   >('all');
@@ -659,6 +689,33 @@ const App: React.FC = () => {
     return analyzeGamePlausibility(deferredSelectedNumbers, currentLottery);
   }, [deferredSelectedNumbers, currentLottery]);
 
+  const extraHistoricalDrawsForQuadra = useMemo(
+    () => (activeOfficialDraw?.numbers?.length ? [activeOfficialDraw.numbers] : undefined),
+    [activeOfficialDraw]
+  );
+
+  // Indicador em tempo real de reincidência histórica de quadras na cartela (+Milionária)
+  const liveQuadraStats = useMemo(() => {
+    if (currentLottery !== 'maismilionaria' || deferredSelectedNumbers.length < 4) return null;
+    return analyzeQuadraRecurrence(deferredSelectedNumbers, currentLottery, extraHistoricalDrawsForQuadra);
+  }, [currentLottery, deferredSelectedNumbers, extraHistoricalDrawsForQuadra]);
+
+  // Indicador Integrado Histórico de Ternos & Quadras na cartela (Mega-Sena, qualquer tamanho 4..15)
+  const liveTernoQuadraReport = useMemo(() => {
+    if (currentLottery !== 'megasena' || deferredSelectedNumbers.length < 4) return null;
+    const idx = getMegaSenaHistoricalIndex(latestOfficialDraw);
+    return analyzeGameTernosAndQuadras(deferredSelectedNumbers, idx, {
+      scoringConfig: logicOptions.historicalScoring,
+      includeGroupDetails: showLiveQuadraDetails
+    });
+  }, [
+    currentLottery,
+    deferredSelectedNumbers,
+    latestOfficialDraw,
+    logicOptions.historicalScoring,
+    showLiveQuadraDetails
+  ]);
+
   const isRulesPending = selectedNumbers !== deferredSelectedNumbers;
 
   const toggleNumber = (num: number) => {
@@ -764,7 +821,7 @@ const App: React.FC = () => {
       try {
         const size = Math.max(2, Math.min(200, portfolioBatchSize || 78));
         if (currentLottery === 'megasena') {
-          const { games, coverage, seedUsed, structuralMetrics } = generatePortfolioWithRules(size, betCount, logicOptions, latestOfficialDraw.numbers);
+          const { games, coverage, seedUsed, structuralMetrics, historicalReport } = generatePortfolioWithRules(size, betCount, logicOptions, latestOfficialDraw.numbers);
           saveBetsBatch(
             games.map(g => ({
               type: 'smart_rules',
@@ -790,12 +847,14 @@ const App: React.FC = () => {
             maxFreq: coverage.maxFreq,
             subPoolSize: subPoolUsed,
             seedUsed,
-            pctSum160to240: structuralMetrics?.pctSum160to240
+            pctSum160to240: structuralMetrics?.pctSum160to240,
+            historicalReport
           });
           if (games.length > 0) setSelectedNumbers(games[0].numbers);
           const seedTag = seedUsed !== undefined ? ` • Seed ${seedUsed}` : '';
+          const histTag = (logicOptions.historicalExclusionMode ?? 'no_quadra_no_terno_recent') !== 'off' ? ' • Anti-Repetição Histórica ON' : '';
           showToast(
-            `Carteira de ${coverage.distinctGames}/${size} jogos distintos salva (${coverage.distinctNumbers}/${subPoolUsed} dez. • ${coverage.pairCoveragePct.toFixed(1)}% pares • ${coverage.uniqueTriples} trincas${seedTag})!`,
+            `Carteira de ${coverage.distinctGames}/${size} jogos distintos salva (${coverage.distinctNumbers}/${subPoolUsed} dez. • ${coverage.pairCoveragePct.toFixed(1)}% pares • ${coverage.uniqueTriples} trincas${seedTag}${histTag})!`,
             'success'
           );
         } else {
@@ -829,6 +888,20 @@ const App: React.FC = () => {
       });
     }
     showToast("Aposta excluída do histórico.");
+  };
+
+  const handleToggleFavorite = (id: string) => {
+    const target = history.find(x => x.id === id);
+    if (!target) return;
+    const nextFavorite = !target.isFavorite;
+    const updatedBet: Bet = { ...target, isFavorite: nextFavorite };
+    setHistory(prev => prev.map(x => (x.id === id ? updatedBet : x)));
+    if (currentUser) {
+      saveBetToCloud(currentUser.uid, updatedBet).catch(err => {
+        console.warn("Erro ao atualizar favorita no Firestore:", err);
+      });
+    }
+    showToast(nextFavorite ? "Aposta adicionada às favoritas!" : "Aposta removida das favoritas.", 'info');
   };
 
   const handleClearHistory = async () => {
@@ -947,28 +1020,44 @@ const App: React.FC = () => {
     }, 20);
   };
 
-  // Surpresinha (com suporte ao Filtro de Plausibilidade Ativo)
+  // Surpresinha (com suporte ao Filtro de Plausibilidade + Anti-Repetição Histórica)
   const generateSurpresinha = () => {
     const maxVal = currentLottery === 'lotofacil' ? 25 : (currentLottery === 'maismilionaria' ? 50 : 60);
     const targetCount = currentLottery === 'lotofacil' ? (betCount || 15) : betCount;
     const usePlausibility = logicOptions.strictPlausibilityFilter !== false;
+    const exclusionMode: HistoricalExclusionMode = logicOptions.historicalExclusionMode ?? 'no_quadra_no_terno_recent';
+    const extraHist = activeOfficialDraw?.numbers?.length ? [activeOfficialDraw.numbers] : undefined;
 
     let sorted: number[] = [];
-    let attempts = 0;
+    let fallbackPlausible: number[] = [];
+    let fallbackRaw: number[] = [];
+    let skippedHistorical = 0;
+    const maxTries = exclusionMode !== 'off' ? 600 : 80;
 
-    while (attempts < 80) {
-      attempts++;
+    for (let attempts = 0; attempts < maxTries; attempts++) {
       const numbers: number[] = [];
       while (numbers.length < targetCount) {
         const r = Math.floor(Math.random() * maxVal) + 1;
         if (!numbers.includes(r)) numbers.push(r);
       }
       const candidate = numbers.sort((a, b) => a - b);
-      if (!usePlausibility || isGamePlausible(candidate, currentLottery)) {
-        sorted = candidate;
-        break;
+      if (fallbackRaw.length === 0) fallbackRaw = candidate;
+
+      const plausibleOk = !usePlausibility || isGamePlausible(candidate, currentLottery);
+      if (!plausibleOk) continue;
+      if (fallbackPlausible.length === 0) fallbackPlausible = candidate;
+
+      if (exclusionMode !== 'off' && isHistoricallyExcluded(candidate, currentLottery, exclusionMode, extraHist)) {
+        skippedHistorical++;
+        continue;
       }
-      if (sorted.length === 0) sorted = candidate;
+
+      sorted = candidate;
+      break;
+    }
+
+    if (sorted.length === 0) {
+      sorted = fallbackPlausible.length > 0 ? fallbackPlausible : fallbackRaw;
     }
 
     setSelectedNumbers(sorted);
@@ -981,11 +1070,17 @@ const App: React.FC = () => {
       setSelectedTrevos(trevos.sort((a, b) => a - b));
     }
     const lottoLabel = currentLottery === 'lotofacil' ? 'Lotofácil' : (currentLottery === 'maismilionaria' ? '+Milionária' : 'Mega-Sena');
+    const histNote = exclusionMode !== 'off' ? ' · Sem Sena/Quina/Quadra histórica' : '';
     const reason = usePlausibility
-      ? `Surpresinha calibrada no Cluster de Alta Plausibilidade Histórica (${lottoLabel}).`
-      : `Surpresinha aleatória sem filtros estatísticos (${lottoLabel}).`;
+      ? `Surpresinha calibrada no Cluster de Alta Plausibilidade Histórica (${lottoLabel}${histNote}).`
+      : `Surpresinha aleatória sem filtros estatísticos (${lottoLabel}${histNote}).`;
     saveBet('random', sorted, reason);
-    showToast(usePlausibility ? "Surpresinha no Cluster Central gerada com sucesso!" : "Surpresinha gerada e registrada no histórico!");
+    const skippedTag = skippedHistorical > 0 ? ` (${skippedHistorical} candidatos ignorados pelo histórico)` : '';
+    showToast(
+      usePlausibility
+        ? `Surpresinha gerada com sucesso${skippedTag}!`
+        : `Surpresinha registrada no histórico${skippedTag}!`
+    );
   };
 
   // Gerador com IA integrando obrigatoriamente o último sorteio oficial
@@ -1282,6 +1377,31 @@ const App: React.FC = () => {
     return counts;
   }, [history]);
 
+  const favoritesCount = useMemo(
+    () => history.filter(b => (b.lottery || 'megasena') === currentLottery && Boolean(b.isFavorite)).length,
+    [history, currentLottery]
+  );
+
+  const quadraStatsByBetId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof analyzeQuadraRecurrence>>();
+    if (currentLottery === 'lotofacil') return map;
+    history.forEach(b => {
+      if ((b.lottery || 'megasena') === currentLottery && b.numbers.length >= 4) {
+        map.set(b.id, analyzeQuadraRecurrence(b.numbers, currentLottery, extraHistoricalDrawsForQuadra));
+      }
+    });
+    return map;
+  }, [history, currentLottery, extraHistoricalDrawsForQuadra]);
+
+  const unseenQuadsBetsCount = useMemo(() => {
+    if (currentLottery === 'lotofacil') return 0;
+    let count = 0;
+    quadraStatsByBetId.forEach(stats => {
+      if (stats.totalQuadsInGame > 0 && stats.appearedCount === 0) count++;
+    });
+    return count;
+  }, [currentLottery, quadraStatsByBetId]);
+
   // Concursos históricos arquivados disponíveis para comparação na aba Conferir
   const pastContestsForChecker = useMemo(
     () => getHistoricalDrawsForBacktest(currentLottery, activeOfficialDraw),
@@ -1436,6 +1556,15 @@ const App: React.FC = () => {
   const historyHitsCounts = useMemo(() => {
     const refSet = new Set(activeRefNumbers);
     let base = history.filter(b => (b.lottery || 'megasena') === currentLottery);
+    if (onlyFavorites) {
+      base = base.filter(b => Boolean(b.isFavorite));
+    }
+    if (onlyUnseenQuads && currentLottery !== 'lotofacil') {
+      base = base.filter(b => {
+        const qs = quadraStatsByBetId.get(b.id);
+        return Boolean(qs && qs.totalQuadsInGame > 0 && qs.appearedCount === 0);
+      });
+    }
     if (filterType !== 'all') {
       base = base.filter(b => b.type === filterType);
     }
@@ -1476,13 +1605,24 @@ const App: React.FC = () => {
     });
 
     return counts;
-  }, [history, currentLottery, filterType, searchTerm, sortOrder, activeRefNumbers, betPastComparisons]);
+  }, [history, currentLottery, onlyFavorites, onlyUnseenQuads, quadraStatsByBetId, filterType, searchTerm, sortOrder, activeRefNumbers, betPastComparisons]);
 
   const filteredHistory = useMemo(() => {
     const refSet = new Set(activeRefNumbers);
     const trevoRefSet = activeRefTrevos ? new Set(activeRefTrevos) : null;
 
     let result = history.filter(b => (b.lottery || 'megasena') === currentLottery);
+
+    if (onlyFavorites) {
+      result = result.filter(b => Boolean(b.isFavorite));
+    }
+
+    if (onlyUnseenQuads && currentLottery !== 'lotofacil') {
+      result = result.filter(b => {
+        const qs = quadraStatsByBetId.get(b.id);
+        return Boolean(qs && qs.totalQuadsInGame > 0 && qs.appearedCount === 0);
+      });
+    }
 
     if (filterType !== 'all') {
       result = result.filter(b => b.type === filterType);
@@ -1553,6 +1693,24 @@ const App: React.FC = () => {
         if (trevoDiff !== 0) return trevoDiff;
         return b.createdAt - a.createdAt;
       }
+      if (sortOrder === 'quads_unseen_desc') {
+        const aStats = quadraStatsByBetId.get(a.id);
+        const bStats = quadraStatsByBetId.get(b.id);
+        const unseenDiff = (bStats?.unseenCount ?? 0) - (aStats?.unseenCount ?? 0);
+        if (unseenDiff !== 0) return unseenDiff;
+        const appearedDiff = (aStats?.appearedCount ?? 0) - (bStats?.appearedCount ?? 0);
+        if (appearedDiff !== 0) return appearedDiff;
+        return b.createdAt - a.createdAt;
+      }
+      if (sortOrder === 'quads_repeated_desc') {
+        const aStats = quadraStatsByBetId.get(a.id);
+        const bStats = quadraStatsByBetId.get(b.id);
+        const appearedDiff = (bStats?.appearedCount ?? 0) - (aStats?.appearedCount ?? 0);
+        if (appearedDiff !== 0) return appearedDiff;
+        const twiceDiff = (bStats?.appearedTwiceOrMoreCount ?? 0) - (aStats?.appearedTwiceOrMoreCount ?? 0);
+        if (twiceDiff !== 0) return twiceDiff;
+        return b.createdAt - a.createdAt;
+      }
       if (sortOrder === 'newest') return b.createdAt - a.createdAt;
       if (sortOrder === 'oldest') return a.createdAt - b.createdAt;
       if (sortOrder === 'sum_desc') return b.sum - a.sum;
@@ -1561,12 +1719,14 @@ const App: React.FC = () => {
     });
 
     return result;
-  }, [history, currentLottery, filterType, searchTerm, sortOrder, historyMinHits, onlyPrizes, activeRefNumbers, activeRefTrevos, betPastComparisons]);
+  }, [history, currentLottery, onlyFavorites, onlyUnseenQuads, quadraStatsByBetId, filterType, searchTerm, sortOrder, historyMinHits, onlyPrizes, activeRefNumbers, activeRefTrevos, betPastComparisons]);
 
   // Contagens por faixa exata de acertos e listagem ordenada exclusiva da aba Conferir
   const checkerHitCounts = useMemo(() => {
     const refSet = new Set(activeRefNumbers);
-    const relevant = history.filter(b => (b.lottery || 'megasena') === currentLottery);
+    const relevant = history.filter(
+      b => (b.lottery || 'megasena') === currentLottery && (!onlyFavorites || Boolean(b.isFavorite))
+    );
     const counts: Record<number, number> = {};
     let threePlus = 0;
     let elevenPlus = 0;
@@ -1586,11 +1746,13 @@ const App: React.FC = () => {
       elevenPlus,
       byHits: counts
     };
-  }, [history, currentLottery, activeRefNumbers, checkerFilterScope, betPastComparisons]);
+  }, [history, currentLottery, onlyFavorites, activeRefNumbers, checkerFilterScope, betPastComparisons]);
 
   const checkerFilteredHistory = useMemo(() => {
     const refSet = new Set(activeRefNumbers);
-    const relevant = history.filter(b => (b.lottery || 'megasena') === currentLottery);
+    const relevant = history.filter(
+      b => (b.lottery || 'megasena') === currentLottery && (!onlyFavorites || Boolean(b.isFavorite))
+    );
 
     let result = relevant.map(bet => {
       const selectedHits = bet.numbers.filter(n => refSet.has(n)).length;
@@ -1646,7 +1808,7 @@ const App: React.FC = () => {
     });
 
     return result.map(item => item.bet);
-  }, [history, currentLottery, activeRefNumbers, activeRefTrevos, checkerHitsFilter, checkerHitsOrder, onlyPrizes, checkerFilterScope, betPastComparisons]);
+  }, [history, currentLottery, onlyFavorites, activeRefNumbers, activeRefTrevos, checkerHitsFilter, checkerHitsOrder, onlyPrizes, checkerFilterScope, betPastComparisons]);
 
   const handleExtractTernoStatsFromChecker = () => {
     const refSet = new Set(activeRefNumbers);
@@ -2365,6 +2527,324 @@ const App: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Indicador Unificado em Tempo Real: Ternos C(n,3) & Quadras C(n,4) (Mega-Sena) */}
+                {liveTernoQuadraReport && liveTernoQuadraReport.quadras.total > 0 && (
+                  <div className={`rounded-2xl border p-3 space-y-2.5 ${
+                    liveTernoQuadraReport.quadras.unseen === liveTernoQuadraReport.quadras.total
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : liveTernoQuadraReport.quadras.reincident > 0
+                      ? 'bg-rose-50/60 border-rose-200'
+                      : 'bg-amber-50/60 border-amber-200'
+                  }`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Grid3X3
+                          size={14}
+                          className={
+                            liveTernoQuadraReport.quadras.unseen === liveTernoQuadraReport.quadras.total
+                              ? 'text-emerald-600'
+                              : liveTernoQuadraReport.quadras.reincident > 0
+                              ? 'text-rose-600'
+                              : 'text-amber-600'
+                          }
+                        />
+                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-800">
+                          Análise Histórica: Ternos &amp; Quadras
+                        </span>
+                        <span className="text-[10px] font-semibold text-slate-500">
+                          ({liveTernoQuadraReport.totalDrawsAnalyzed.toLocaleString('pt-BR')} concursos • Janela {liveTernoQuadraReport.recentWindowSize}c)
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {liveTernoQuadraReport.scoreBreakdown.enabled && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-white/90 text-slate-700 border border-slate-200">
+                            Score T/Q: {liveTernoQuadraReport.scoreBreakdown.historicalTotalScore >= 0 ? '+' : ''}
+                            {liveTernoQuadraReport.scoreBreakdown.historicalTotalScore.toFixed(1)}
+                          </span>
+                        )}
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                            liveTernoQuadraReport.quadras.unseen === liveTernoQuadraReport.quadras.total
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : liveTernoQuadraReport.quadras.reincident > 0
+                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              : 'bg-amber-100 text-amber-800 border-amber-300'
+                          }`}
+                        >
+                          {liveTernoQuadraReport.quadras.unseen === liveTernoQuadraReport.quadras.total
+                            ? '100% Quadras Inéditas'
+                            : `${liveTernoQuadraReport.quadras.total - liveTernoQuadraReport.quadras.unseen}/${liveTernoQuadraReport.quadras.total} quadras já saíram`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowLiveQuadraDetails(prev => !prev)}
+                          className="text-[10px] font-bold text-slate-600 hover:text-slate-900 flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <span>{showLiveQuadraDetails ? 'Ocultar' : 'Detalhar grupos'}</span>
+                          {showLiveQuadraDetails ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                      {/* Bloco Ternos C(n,3) */}
+                      <div className="rounded-xl bg-white/90 border border-slate-200 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-[10px] uppercase tracking-wide text-indigo-800">
+                            Ternos C({liveTernoQuadraReport.betSize},3) = {liveTernoQuadraReport.ternos.total}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-500">
+                            Média: {liveTernoQuadraReport.ternos.avgHistoricalFrequency.toFixed(2)}x · Rec: {liveTernoQuadraReport.ternos.recentHitsCount}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1 text-center">
+                          <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-1">
+                            <span className="text-[9px] font-bold text-emerald-700 block">Inéditos</span>
+                            <span className="text-xs font-black text-emerald-950 tabular-nums">{liveTernoQuadraReport.ternos.unseen}</span>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 border border-slate-200 p-1">
+                            <span className="text-[9px] font-bold text-slate-600 block">1x</span>
+                            <span className="text-xs font-black text-slate-900 tabular-nums">{liveTernoQuadraReport.ternos.once}</span>
+                          </div>
+                          <div className="rounded-lg bg-amber-50 border border-amber-200 p-1">
+                            <span className="text-[9px] font-bold text-amber-800 block">2+x</span>
+                            <span className="text-xs font-black text-amber-950 tabular-nums">{liveTernoQuadraReport.ternos.reincident}</span>
+                          </div>
+                          <div className="rounded-lg bg-rose-50 border border-rose-200 p-1">
+                            <span className="text-[9px] font-bold text-rose-800 block">{liveTernoQuadraReport.ternos.highFreqThreshold}+x</span>
+                            <span className="text-xs font-black text-rose-950 tabular-nums">{liveTernoQuadraReport.ternos.highFrequency}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bloco Quadras C(n,4) */}
+                      <div className="rounded-xl bg-white/90 border border-slate-200 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-[10px] uppercase tracking-wide text-emerald-800">
+                            Quadras C({liveTernoQuadraReport.betSize},4) = {liveTernoQuadraReport.quadras.total}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-500">
+                            Média: {liveTernoQuadraReport.quadras.avgHistoricalFrequency.toFixed(3)}x · Rec: {liveTernoQuadraReport.quadras.recentHitsCount}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1 text-center">
+                          <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-1">
+                            <span className="text-[9px] font-bold text-emerald-700 block">Inéditas</span>
+                            <span className="text-xs font-black text-emerald-950 tabular-nums">{liveTernoQuadraReport.quadras.unseen}</span>
+                          </div>
+                          <div className="rounded-lg bg-orange-50 border border-orange-200 p-1">
+                            <span className="text-[9px] font-bold text-orange-800 block">1x</span>
+                            <span className="text-xs font-black text-orange-950 tabular-nums">{liveTernoQuadraReport.quadras.once}</span>
+                          </div>
+                          <div className="rounded-lg bg-rose-50 border border-rose-200 p-1">
+                            <span className="text-[9px] font-bold text-rose-800 block">2+x</span>
+                            <span className="text-xs font-black text-rose-950 tabular-nums">{liveTernoQuadraReport.quadras.reincident}</span>
+                          </div>
+                          <div className="rounded-lg bg-purple-50 border border-purple-200 p-1">
+                            <span className="text-[9px] font-bold text-purple-800 block">{liveTernoQuadraReport.quadras.highFreqThreshold}+x</span>
+                            <span className="text-xs font-black text-purple-950 tabular-nums">{liveTernoQuadraReport.quadras.highFrequency}</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {showLiveQuadraDetails && (
+                      <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                            <button
+                              type="button"
+                              onClick={() => setLiveDetailTab('quadras')}
+                              className={`px-2 py-0.5 rounded text-[10px] font-black cursor-pointer ${
+                                liveDetailTab === 'quadras' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                              }`}
+                            >
+                              Quadras Históricas ({liveTernoQuadraReport.quadraDetails?.filter(q => q.occurrences > 0).length ?? 0})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setLiveDetailTab('ternos')}
+                              className={`px-2 py-0.5 rounded text-[10px] font-black cursor-pointer ${
+                                liveDetailTab === 'ternos' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                              }`}
+                            >
+                              Ternos Históricos ({liveTernoQuadraReport.tripleDetails?.filter(t => t.occurrences > 0).length ?? 0})
+                            </button>
+                          </div>
+                          <span className="text-[9px] text-slate-500 font-semibold">
+                            Análise descritiva · não prevê resultados futuros
+                          </span>
+                        </div>
+
+                        {liveDetailTab === 'quadras' ? (
+                          (() => {
+                            const hits = (liveTernoQuadraReport.quadraDetails || []).filter(q => q.occurrences > 0);
+                            if (hits.length === 0) {
+                              return <p className="text-[10px] font-bold text-emerald-700">Todas as {liveTernoQuadraReport.quadras.total} quadras são inéditas na base auditada.</p>;
+                            }
+                            return (
+                              <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                                {hits.map(q => (
+                                  <div key={q.numbers.join('-')} className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white border border-slate-200 text-[10px]">
+                                    <span className="font-mono font-black text-slate-900">
+                                      {q.numbers.map(n => n.toString().padStart(2, '0')).join('-')}
+                                    </span>
+                                    <span className="font-bold text-slate-700">
+                                      {q.occurrences}x ({q.distinctContests} conc. · rep: {q.repetitionsBeyondFirst})
+                                    </span>
+                                    <span className="text-slate-500">
+                                      1ª #{q.firstOccurrenceContest} ({q.firstOccurrenceDate}) · Últ #{q.lastOccurrenceContest} ({q.lastOccurrenceDate}) · Δ {q.intervalSinceLastOccurrence}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()
+                        ) : (
+                          (() => {
+                            const hits = (liveTernoQuadraReport.tripleDetails || []).filter(t => t.occurrences > 0);
+                            if (hits.length === 0) {
+                              return <p className="text-[10px] font-bold text-emerald-700">Todos os {liveTernoQuadraReport.ternos.total} ternos são inéditos na base auditada.</p>;
+                            }
+                            return (
+                              <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                                {hits.slice(0, 30).map(t => (
+                                  <div key={t.numbers.join('-')} className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white border border-slate-200 text-[10px]">
+                                    <span className="font-mono font-black text-slate-900">
+                                      {t.numbers.map(n => n.toString().padStart(2, '0')).join('-')}
+                                    </span>
+                                    <span className="font-bold text-slate-700">
+                                      {t.occurrences}x ({t.distinctContests} conc. · rep: {t.repetitionsBeyondFirst})
+                                    </span>
+                                    <span className="text-slate-500">
+                                      1ª #{t.firstOccurrenceContest} · Últ #{t.lastOccurrenceContest} ({t.lastOccurrenceDate}) · Δ {t.intervalSinceLastOccurrence}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Indicador em Tempo Real de Reincidência Histórica de Quadras (+Milionária) */}
+                {liveQuadraStats && liveQuadraStats.totalQuadsInGame > 0 && (
+                  <div className={`rounded-2xl border p-3 space-y-2 ${
+                    liveQuadraStats.appearedCount === 0
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : liveQuadraStats.appearedTwiceOrMoreCount > 0
+                      ? 'bg-rose-50/60 border-rose-200'
+                      : 'bg-amber-50/60 border-amber-200'
+                  }`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Grid3X3
+                          size={14}
+                          className={
+                            liveQuadraStats.appearedCount === 0
+                              ? 'text-emerald-600'
+                              : liveQuadraStats.appearedTwiceOrMoreCount > 0
+                              ? 'text-rose-600'
+                              : 'text-amber-600'
+                          }
+                        />
+                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-800">
+                          Reincidência Histórica de Quadras
+                        </span>
+                        <span className="text-[10px] font-semibold text-slate-500">
+                          ({liveQuadraStats.totalQuadsInGame} quadras • {liveQuadraStats.totalDrawsAnalyzed.toLocaleString('pt-BR')} concursos)
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border ${
+                            liveQuadraStats.appearedCount === 0
+                              ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                              : liveQuadraStats.appearedTwiceOrMoreCount > 0
+                              ? 'bg-rose-100 text-rose-800 border-rose-300'
+                              : 'bg-amber-100 text-amber-800 border-amber-300'
+                          }`}
+                        >
+                          {liveQuadraStats.appearedCount === 0
+                            ? '100% Quadras Inéditas'
+                            : `${liveQuadraStats.appearedCount}/${liveQuadraStats.totalQuadsInGame} já apareceram`}
+                        </span>
+                        {liveQuadraStats.repeatedQuadsSample.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowLiveQuadraDetails(prev => !prev)}
+                            className="text-[10px] font-bold text-slate-600 hover:text-slate-900 flex items-center gap-0.5 cursor-pointer"
+                          >
+                            <span>{showLiveQuadraDetails ? 'Ocultar' : 'Detalhar'}</span>
+                            {showLiveQuadraDetails ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                      <div className={`rounded-xl p-2 border ${
+                        liveQuadraStats.appearedCount > 0
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-white/90 border-slate-200 text-slate-600'
+                      }`}>
+                        <span className="text-[10px] font-bold uppercase block">Já apareceram</span>
+                        <span className="text-sm font-black tabular-nums">{liveQuadraStats.appearedCount}</span>
+                      </div>
+                      <div className={`rounded-xl p-2 border ${
+                        liveQuadraStats.appearedOnceCount > 0
+                          ? 'bg-orange-50 border-orange-200 text-orange-900'
+                          : 'bg-white/90 border-slate-200 text-slate-600'
+                      }`}>
+                        <span className="text-[10px] font-bold uppercase block">Apareceram 1 vez</span>
+                        <span className="text-sm font-black tabular-nums">{liveQuadraStats.appearedOnceCount}</span>
+                      </div>
+                      <div className={`rounded-xl p-2 border ${
+                        liveQuadraStats.appearedTwiceOrMoreCount > 0
+                          ? 'bg-rose-50 border-rose-200 text-rose-900'
+                          : 'bg-white/90 border-slate-200 text-slate-600'
+                      }`}>
+                        <span className="text-[10px] font-bold uppercase block">2 ou mais vezes</span>
+                        <span className="text-sm font-black tabular-nums">{liveQuadraStats.appearedTwiceOrMoreCount}</span>
+                      </div>
+                      <div className={`rounded-xl p-2 border ${
+                        liveQuadraStats.unseenCount === liveQuadraStats.totalQuadsInGame
+                          ? 'bg-emerald-100/80 border-emerald-300 text-emerald-950'
+                          : 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                      }`}>
+                        <span className="text-[10px] font-bold uppercase block">Quadras inéditas</span>
+                        <span className="text-sm font-black tabular-nums">{liveQuadraStats.unseenCount}</span>
+                      </div>
+                    </div>
+
+                    {showLiveQuadraDetails && liveQuadraStats.repeatedQuadsSample.length > 0 && (
+                      <div className="pt-1.5 border-t border-slate-200/70 flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                        {liveQuadraStats.repeatedQuadsSample.map(q => {
+                          const label = q.numbers.map(n => n.toString().padStart(2, '0')).join('-');
+                          return (
+                            <span
+                              key={label}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border ${
+                                q.occurrences >= 2
+                                  ? 'bg-rose-100 text-rose-900 border-rose-300'
+                                  : 'bg-white text-slate-800 border-amber-300'
+                              }`}
+                            >
+                              <span>{label}</span>
+                              <span className="font-sans text-[9px] font-black opacity-85">({q.occurrences}x)</span>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Detalhamento completo de 14 cards + Diagnóstico (visível sob demanda) */}
                 {showBoardDetails && (
                   <div className="pt-2 border-t border-slate-100 space-y-4">
@@ -2773,11 +3253,10 @@ const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Lado Direito: Central Unificada de Geração + Regras Selecionáveis */}
+            {/* Lado Direito: Central Simplificada e Unificada de Geração */}
             <div className="lg:col-span-4 space-y-6">
-              {/* Bloco Único Centralizado: Central de Geração de Jogos */}
               <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-                {/* Cabeçalho do Bloco Centralizado */}
+                {/* Cabeçalho */}
                 <div className={`p-4 sm:p-5 text-white ${
                   currentLottery === 'lotofacil'
                     ? 'bg-gradient-to-r from-purple-700 to-indigo-800'
@@ -2791,61 +3270,65 @@ const App: React.FC = () => {
                         <Zap size={17} className="text-emerald-200" />
                       </div>
                       <div>
-                        <h3 className="text-sm sm:text-base font-black tracking-tight">Central de Geração de Jogos</h3>
+                        <h3 className="text-sm sm:text-base font-black tracking-tight">Gerador Inteligente</h3>
                         <p className="text-[11px] text-white/80 font-medium">
                           {currentLottery === 'lotofacil' ? 'Lotofácil' : currentLottery === 'maismilionaria' ? '+Milionária' : 'Mega-Sena'} · Próx. #{activeOfficialDraw.contestNumber + 1} ({formatBrDateWithWeekday(activeOfficialDraw.nextContestDate || computeNextOfficialDrawDate(activeOfficialDraw.date, currentLottery)) || 'Em breve'})
                         </p>
                       </div>
                     </div>
                     <span className="text-[10px] font-black uppercase bg-white/15 px-2 py-0.5 rounded-md">
-                      Todos os Geradores
+                      Fluxo Único
                     </span>
                   </div>
 
-                  {/* Abas de Modo de Geração em 1 Único Lugar */}
+                  {/* 3 Modos Principais Claros */}
                   <div className="grid grid-cols-3 gap-1.5 mt-4 p-1 bg-black/20 rounded-xl">
                     <button
                       type="button"
-                      onClick={() => setGenerationModeTab('portfolio')}
-                      className={`py-2 px-2 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
-                        generationModeTab === 'portfolio'
-                          ? 'bg-white text-slate-900 shadow-sm'
+                      onClick={() => {
+                        setGenerationModeTab('portfolio');
+                        setLogicOptions(prev => ({ ...prev, calculationStrategy: 'hybrid_combinatorial' }));
+                      }}
+                      className={`py-2 px-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
+                        generationModeTab !== 'ai' && (logicOptions.calculationStrategy || 'hybrid_combinatorial') === 'hybrid_combinatorial'
+                          ? 'bg-white text-cyan-900 shadow-sm'
                           : 'text-white/85 hover:bg-white/10'
                       }`}
                     >
-                      <Layers size={13} />
-                      <span>Carteira</span>
+                      <span>🧬 Híbrida</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setGenerationModeTab('single')}
-                      className={`py-2 px-2 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
-                        generationModeTab === 'single'
+                      onClick={() => {
+                        setGenerationModeTab('portfolio');
+                        setLogicOptions(prev => ({ ...prev, calculationStrategy: 'combinatorial_cover' }));
+                      }}
+                      className={`py-2 px-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
+                        generationModeTab !== 'ai' && logicOptions.calculationStrategy === 'combinatorial_cover'
                           ? 'bg-white text-slate-900 shadow-sm'
                           : 'text-white/85 hover:bg-white/10'
                       }`}
                     >
-                      <Zap size={13} />
-                      <span>1 Jogo</span>
+                      <span>🛡️ Cobertura</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setGenerationModeTab('ai')}
-                      className={`py-2 px-2 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
+                      className={`py-2 px-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
                         generationModeTab === 'ai'
                           ? 'bg-white text-slate-900 shadow-sm'
                           : 'text-white/85 hover:bg-white/10'
                       }`}
                     >
-                      <Sparkles size={13} />
+                      <Sparkles size={12} />
                       <span>IA Gemini</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Corpo do Bloco Centralizado */}
+                {/* Corpo do Gerador Unificado */}
                 <div className="p-4 sm:p-5 space-y-4">
-                  {/* Seletor Rápido de Dezenas por Jogo (6, 7, 8+ dezenas sincronizado com a Cartela) */}
+                  {/* 1. Dezenas por Jogo */}
                   {(() => {
                     const sizeOptions =
                       currentLottery === 'lotofacil'
@@ -2920,281 +3403,721 @@ const App: React.FC = () => {
                     );
                   })()}
 
-                  {/* Seletor de Estratégia Matemática Simplificado + Modo Especialista Recolhível */}
-                  {generationModeTab !== 'ai' && (() => {
-                    const activeStrategy = logicOptions.calculationStrategy || 'combinatorial_cover';
-                    const isExperimentalActive = ['momentum', 'cycle_delay', 'cooccurrence', 'entropy_shannon'].includes(activeStrategy);
-                    const activeSubPool = logicOptions.portfolioSubPoolSize ?? 60;
+                  {/* 2. Filtro Anti-Repetição Histórica (Sempre visível e claro) */}
+                  {(() => {
+                    const activeExcl: HistoricalExclusionMode =
+                      logicOptions.historicalExclusionMode ?? 'no_quadra_no_terno_recent';
+                    const archiveCount = getHistoricalArchiveCount(currentLottery);
+                    const isLoto = currentLottery === 'lotofacil';
+                    const exclChoices: Array<{ id: HistoricalExclusionMode; label: string; shortDesc: string }> = isLoto
+                      ? [
+                          { id: 'no_quadra_no_terno_recent', label: 'Sem 13–15 pts (Rec.)', shortDesc: 'Ignora jogos que já fizeram 13, 14 ou 15 pontos' },
+                          { id: 'no_quina_all', label: 'Sem 14–15 pts', shortDesc: 'Ignora jogos com 14 ou 15 pontos anteriores' },
+                          { id: 'off', label: 'Desativado', shortDesc: 'Sem bloqueio de pontuação anterior' }
+                        ]
+                      : [
+                          { id: 'no_quadra_no_terno_recent', label: 'Quadra+ & Terno Rec.', shortDesc: `Sem Sena/Quina/Quadra nos ${archiveCount} concursos + Sem Terno nos últimos 62` },
+                          { id: 'no_quadra_all', label: 'Só Quadra+ (4–6)', shortDesc: `Sem Sena, Quina ou Quadra nos ${archiveCount} concursos` },
+                          { id: 'no_quina_all', label: 'Só Quina+ (8+ dez.)', shortDesc: 'Sem Sena ou Quina (indicado para 8 a 15 dezenas)' },
+                          { id: 'off', label: 'Desativado', shortDesc: 'Sem bloqueio de acertos anteriores' }
+                        ];
 
-                    const comb = (n: number, r: number): number => {
-                      if (r > n || r < 0) return 0;
-                      let num = 1;
-                      let den = 1;
-                      const eff = Math.min(r, n - r);
-                      for (let i = 1; i <= eff; i++) {
-                        num *= n - i + 1;
-                        den *= i;
-                      }
-                      return num / den;
-                    };
-                    const total60 = comb(60, 6);
-                    let pAtLeast3 = 0;
-                    let p6 = 0;
-                    if (activeSubPool >= 60) {
-                      pAtLeast3 = 100;
-                      p6 = 100;
-                    } else {
-                      for (let hit = 3; hit <= 6; hit++) {
-                        pAtLeast3 += (comb(activeSubPool, hit) * comb(60 - activeSubPool, 6 - hit)) / total60;
-                      }
-                      pAtLeast3 *= 100;
-                      p6 = (comb(activeSubPool, 6) / total60) * 100;
-                    }
+                    const activeChoiceMeta = exclChoices.find(c => c.id === activeExcl) || exclChoices[0];
 
                     return (
-                      <div className="space-y-2.5">
-                        <div className="flex items-center justify-between">
-                          <label className="text-[11px] font-black uppercase tracking-wider text-slate-700">
-                            Estratégia Principal:
-                          </label>
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                            Sem Duplicatas + Teto/Dezena
+                      <div className={`p-3 rounded-2xl border space-y-2 ${
+                        activeExcl !== 'off'
+                          ? 'bg-emerald-50/70 border-emerald-200'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[11px] font-black text-slate-900">
+                            <ShieldCheck size={14} className={activeExcl !== 'off' ? 'text-emerald-700' : 'text-slate-400'} />
+                            <span>Filtro Anti-Repetição Histórica</span>
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                            activeExcl !== 'off'
+                              ? 'bg-emerald-700 text-white'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}>
+                            {activeExcl !== 'off' ? 'Ativo' : 'Off'}
                           </span>
                         </div>
 
-                        {/* Estratégias Principais: 2 colunas + Botão Dedicado Estratégia Híbrida */}
-                        <div className="grid grid-cols-2 gap-1.5">
-                          {(['combinatorial_cover', 'balanced'] as const).map(id => {
-                            const meta = STRATEGY_CATALOG[id];
-                            const isActive = activeStrategy === id;
-                            const label = id === 'combinatorial_cover' ? `🛡️ ${meta.shortName} (Rec.)` : meta.badge;
-                            return (
-                              <button
-                                key={id}
-                                type="button"
-                                onClick={() => setLogicOptions(prev => ({ ...prev, calculationStrategy: id }))}
-                                className={`p-2.5 rounded-xl text-left border transition-all text-xs cursor-pointer ${
-                                  isActive
-                                    ? 'border-emerald-500 bg-emerald-50/80 shadow-sm ring-1 ring-emerald-500'
-                                    : 'border-slate-200 bg-slate-50/50 hover:bg-slate-100 text-slate-700'
-                                }`}
-                              >
-                                <div className="flex items-center justify-between gap-1">
-                                  <span className="font-black text-[11px] text-slate-900 truncate">{label}</span>
-                                  {isActive && <Check size={12} className="text-emerald-700 shrink-0" />}
-                                </div>
-                                <p className="text-[10px] text-slate-500 leading-tight mt-0.5 truncate">{meta.description}</p>
-                              </button>
-                            );
-                          })}
+                        <div className={`grid ${isLoto ? 'grid-cols-3' : 'grid-cols-2'} gap-1`}>
+                          {exclChoices.map(opt => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setLogicOptions(prev => ({ ...prev, historicalExclusionMode: opt.id }))}
+                              className={`py-1.5 px-2 rounded-lg text-[10px] font-black border text-center transition-all cursor-pointer ${
+                                activeExcl === opt.id
+                                  ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
                         </div>
 
-                        {/* Botão Dedicado em Destaque: Estratégia Híbrida */}
+                        <p className="text-[10px] text-slate-600 leading-snug">
+                          {activeChoiceMeta.shortDesc}.
+                          {!isLoto && activeExcl !== 'off' && currentLottery === 'megasena' && (
+                            <> (Nos 3.087 concursos, 83,3% das trincas já saíram; o motor também prioriza o menor nº de ternos antigos.)</>
+                          )}
+                        </p>
+                      </div>
+                    );
+                  })()}
+
+                  {/* 3. Modo Matemático Unificado (Quantidade 1 ou Lote) */}
+                  {generationModeTab !== 'ai' && (() => {
+                    const activeStrategy = logicOptions.calculationStrategy || 'hybrid_combinatorial';
+                    const activeMeta = getStrategyMeta(activeStrategy);
+                    const isLabStrategy = !['hybrid_combinatorial', 'combinatorial_cover'].includes(activeStrategy);
+                    const activeSubPool = logicOptions.portfolioSubPoolSize ?? 60;
+                    const batchOptions = [1, 5, 10, 30, 55, 78];
+
+                    const handleUnifiedGenerate = () => {
+                      if (portfolioBatchSize <= 1) {
+                        handleQuickRuleGenerate();
+                      } else {
+                        handleGeneratePortfolioBatch();
+                      }
+                    };
+
+                    return (
+                      <div className="space-y-3">
+                        {/* Resumo do Perfil Ativo */}
+                        <div className={`p-2.5 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+                          activeStrategy === 'hybrid_combinatorial'
+                            ? 'bg-cyan-50/80 border-cyan-200 text-cyan-950'
+                            : isLabStrategy
+                            ? 'bg-amber-50/80 border-amber-200 text-amber-950'
+                            : 'bg-slate-50 border-slate-200 text-slate-800'
+                        }`}>
+                          <div className="min-w-0">
+                            <span className="font-black block truncate">{activeMeta.badge}</span>
+                            <span className="text-[10px] opacity-80 block truncate">{activeMeta.description}</span>
+                          </div>
+                          {isLabStrategy && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-200 text-amber-950 text-[9px] font-black uppercase shrink-0">
+                              Laboratório
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Seletor Único de Quantidade de Jogos */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px] font-black uppercase tracking-wider text-slate-700">
+                            <span>Quantidade de Jogos:</span>
+                            <span className="text-emerald-700">
+                              {portfolioBatchSize === 1 ? 'Jogo único' : `Carteira com ${portfolioBatchSize} únicos`}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-6 gap-1">
+                            {batchOptions.map(sz => (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() => setPortfolioBatchSize(sz)}
+                                className={`py-1.5 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
+                                  portfolioBatchSize === sz
+                                    ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                                }`}
+                              >
+                                {sz}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Botão Principal de Geração */}
                         <button
                           type="button"
-                          onClick={() => setLogicOptions(prev => ({ ...prev, calculationStrategy: 'hybrid_combinatorial' }))}
-                          className={`w-full p-3 rounded-xl text-left border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                          onClick={handleUnifiedGenerate}
+                          disabled={isRuleGenerating}
+                          className={`w-full text-white py-3.5 px-4 rounded-2xl font-black text-xs sm:text-sm transition-all flex items-center justify-center space-x-2 shadow-md active:scale-[0.99] cursor-pointer disabled:opacity-50 ${
                             activeStrategy === 'hybrid_combinatorial'
-                              ? 'border-cyan-600 bg-gradient-to-r from-cyan-600 to-teal-700 text-white shadow-md ring-2 ring-cyan-400/50'
-                              : 'border-cyan-300 bg-cyan-50/70 hover:bg-cyan-100/80 text-cyan-950'
+                              ? 'bg-cyan-700 hover:bg-cyan-800'
+                              : 'bg-slate-900 hover:bg-slate-800'
                           }`}
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-black text-xs sm:text-[13px]">🧬 Estratégia Híbrida</span>
-                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase ${
-                                activeStrategy === 'hybrid_combinatorial'
-                                  ? 'bg-white/20 text-white'
-                                  : 'bg-cyan-200/80 text-cyan-900'
-                              }`}>
-                                Pares + Trincas
-                              </span>
-                            </div>
-                            <p className={`text-[10px] leading-tight mt-0.5 ${
-                              activeStrategy === 'hybrid_combinatorial' ? 'text-cyan-50' : 'text-cyan-800'
-                            }`}>
-                              Cobertura combinatória + equilíbrio suave (Soma 160–240, Paridade, Quadrantes &amp; Seed)
-                            </p>
-                          </div>
-                          {activeStrategy === 'hybrid_combinatorial' && (
-                            <Check size={16} className="text-white shrink-0" />
-                          )}
+                          <Layers size={16} className={activeStrategy === 'hybrid_combinatorial' ? 'text-cyan-200' : 'text-emerald-400'} />
+                          <span>
+                            {portfolioBatchSize === 1
+                              ? `GERAR E SALVAR 1 JOGO (${betCount} DEZ.)`
+                              : `GERAR ${portfolioBatchSize} JOGOS (${betCount} DEZ.)`}
+                          </span>
                         </button>
 
-                        {/* Configuração da Estratégia Híbrida (Seed determinística + Pós-Otimização opcional) */}
-                        {currentLottery === 'megasena' && activeStrategy === 'hybrid_combinatorial' && (
-                          <div className="p-2.5 rounded-xl bg-cyan-50/70 border border-cyan-200 space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10px] font-black text-cyan-950 uppercase tracking-wide">
-                                Seed Determinística (Reprodutibilidade)
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setLogicOptions(prev => ({
-                                    ...prev,
-                                    portfolioSeed: Math.floor(100000 + Math.random() * 899999)
-                                  }))
-                                }
-                                className="text-[10px] font-black text-cyan-800 hover:text-cyan-950 underline cursor-pointer"
-                              >
-                                Gerar Nova Seed
-                              </button>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <input
-                                type="number"
-                                min={1}
-                                placeholder="Automática (armazenada na carteira)"
-                                value={logicOptions.portfolioSeed ?? ''}
-                                onChange={e => {
-                                  const val = e.target.value.trim();
-                                  setLogicOptions(prev => ({
-                                    ...prev,
-                                    portfolioSeed: val === '' ? undefined : Math.max(1, Math.trunc(Number(val) || 1))
-                                  }));
-                                }}
-                                className="flex-1 px-2.5 py-1.5 rounded-lg border border-cyan-200 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                              />
-                              {logicOptions.portfolioSeed !== undefined && (
-                                <button
-                                  type="button"
-                                  onClick={() => setLogicOptions(prev => ({ ...prev, portfolioSeed: undefined }))}
-                                  className="px-2 py-1.5 rounded-lg text-[10px] font-bold bg-white border border-cyan-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-                                >
-                                  Auto
-                                </button>
-                              )}
-                            </div>
-                            <label className="flex items-center gap-2 text-[10px] font-bold text-cyan-900 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(logicOptions.hybridPostOptimization)}
-                                onChange={e =>
-                                  setLogicOptions(prev => ({ ...prev, hybridPostOptimization: e.target.checked }))
-                                }
-                                className="rounded text-cyan-700 focus:ring-cyan-500 w-3.5 h-3.5"
-                              />
-                              <span>Ativar Etapa 2: Refinamento por Busca Local (Pares/Trincas)</span>
-                            </label>
-                          </div>
-                        )}
-
-                        {/* Perfil Combinatório Auditado (visível quando Mega-Sena + Carteira + Anti-Colisão) */}
-                        {generationModeTab === 'portfolio' && currentLottery === 'megasena' && activeStrategy === 'combinatorial_cover' && (
-                          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-                            <span className="text-[10px] font-bold text-slate-700 block">
-                              Perfil Combinatório (Auditado em 1,05M sorteios):
-                            </span>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setLogicOptions(prev => ({ ...prev, strictPlausibilityFilter: true, portfolioSubPoolSize: 60 }))}
-                                className={`px-2 py-1.5 rounded-lg text-left border cursor-pointer transition-all ${
-                                  logicOptions.strictPlausibilityFilter !== false
-                                    ? 'bg-indigo-700 text-white border-indigo-700'
-                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                }`}
-                              >
-                                <span className="text-[10px] font-black block">Plausível (Terno 61,61%)</span>
-                                <span className={`text-[9px] block ${logicOptions.strictPlausibilityFilter !== false ? 'text-indigo-100' : 'text-slate-500'}`}>
-                                  Pares 60,1% · Quadra 3,37%
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setLogicOptions(prev => ({ ...prev, strictPlausibilityFilter: false, portfolioSubPoolSize: 60 }))}
-                                className={`px-2 py-1.5 rounded-lg text-left border cursor-pointer transition-all ${
-                                  logicOptions.strictPlausibilityFilter === false
-                                    ? 'bg-indigo-700 text-white border-indigo-700'
-                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                                }`}
-                              >
-                                <span className="text-[10px] font-black block">Cobertura Pura (Quadra 3,42%)</span>
-                                <span className={`text-[9px] block ${logicOptions.strictPlausibilityFilter === false ? 'text-indigo-100' : 'text-slate-500'}`}>
-                                  99,97% quadras · Plaus OFF
-                                </span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Gaveta Recolhível: Estratégias Experimentais & Sub-Pool */}
-                        <div className="border border-slate-200 rounded-xl overflow-hidden bg-slate-50/60">
+                        {/* Atalhos Rápidos: Preencher Cartela & Surpresinha */}
+                        <div className="grid grid-cols-2 gap-2">
                           <button
                             type="button"
-                            onClick={() => setShowExperimentalStrategies(prev => !prev)}
-                            className="w-full px-3 py-2 flex items-center justify-between text-[11px] font-bold text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                            onClick={handleFillBoardWithRules}
+                            disabled={isRuleGenerating}
+                            className="bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 py-2 px-3 rounded-xl font-bold text-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer"
+                          >
+                            <Grid3X3 size={14} className="text-emerald-700" />
+                            <span>Preencher ({betCount})</span>
+                          </button>
+
+                          <button 
+                            type="button"
+                            onClick={generateSurpresinha} 
+                            className="bg-slate-100 text-slate-800 py-2 px-3 rounded-xl font-bold hover:bg-slate-200 transition-all flex items-center justify-center space-x-1.5 text-xs cursor-pointer"
+                          >
+                            <Dice5 size={15} />
+                            <span>Surpresinha ({betCount})</span>
+                          </button>
+                        </div>
+
+                        {/* Métricas da Última Carteira Gerada */}
+                        {lastBatchCoverage && portfolioBatchSize > 1 && (
+                          <div className="p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200 text-[10px] text-emerald-950 font-semibold space-y-0.5">
+                            <div className="flex justify-between">
+                              <span>Distintos: <strong>{lastBatchCoverage.distinctGames}/{lastBatchCoverage.totalGames}</strong></span>
+                              <span>Dezenas: <strong>{lastBatchCoverage.distinctNumbers}/{lastBatchCoverage.subPoolSize ?? 60}</strong></span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>Pares Únicos: <strong>{lastBatchCoverage.uniquePairs} ({lastBatchCoverage.pairCoveragePct.toFixed(1)}%)</strong></span>
+                              <span>
+                                Gini: <strong>{lastBatchCoverage.giniCoefficient.toFixed(3)}</strong>
+                                {typeof lastBatchCoverage.maxFreq === 'number' ? <> · Máx: <strong>{lastBatchCoverage.maxFreq}x</strong></> : null}
+                              </span>
+                            </div>
+                            {(lastBatchCoverage.uniqueTriples !== undefined || lastBatchCoverage.seedUsed !== undefined) && (
+                              <div className="flex justify-between text-emerald-800 pt-0.5 border-t border-emerald-200/70">
+                                <span>
+                                  Trincas: <strong>{lastBatchCoverage.uniqueTriples ?? 0}</strong>
+                                  {lastBatchCoverage.tripleCoveragePct !== undefined ? ` (${lastBatchCoverage.tripleCoveragePct.toFixed(2)}%)` : ''}
+                                </span>
+                                <span>
+                                  {lastBatchCoverage.seedUsed !== undefined ? (
+                                    <>Seed: <strong className="font-mono">{lastBatchCoverage.seedUsed}</strong></>
+                                  ) : lastBatchCoverage.pctSum160to240 !== undefined ? (
+                                    <>Soma ideal: <strong>{lastBatchCoverage.pctSum160to240.toFixed(0)}%</strong></>
+                                  ) : null}
+                                </span>
+                              </div>
+                            )}
+                            {lastBatchCoverage.historicalReport && (
+                              <div className="flex flex-wrap justify-between gap-1 text-emerald-900 pt-0.5 border-t border-emerald-200/70">
+                                <span>
+                                  Ternos inéd.: <strong>{lastBatchCoverage.historicalReport.pctUnseenTernos.toFixed(1)}%</strong> · Quadras inéd.: <strong>{lastBatchCoverage.historicalReport.pctUnseenQuadras.toFixed(1)}%</strong>
+                                </span>
+                                <span>
+                                  100% Q. inéd.: <strong>{lastBatchCoverage.historicalReport.gamesWith100PctUnseenQuadras}/{lastBatchCoverage.historicalReport.gamesCount}</strong>
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Gaveta Única Recolhível: Avançado (Seed, Sub-Pool, Laboratório & 15 Regras) */}
+                        <div className="border border-slate-200 rounded-2xl overflow-hidden bg-slate-50/70">
+                          <button
+                            type="button"
+                            onClick={() => setShowManualRules(prev => !prev)}
+                            className="w-full px-3.5 py-2.5 flex items-center justify-between text-[11px] font-black text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
                           >
                             <span className="flex items-center gap-1.5">
-                              <span>Modo Especialista (Outras 4 Estratégias{currentLottery === 'megasena' && generationModeTab === 'portfolio' ? ' + Sub-Pool' : ''})</span>
-                              {(isExperimentalActive || activeSubPool !== 60) && (
+                              <SlidersHorizontal size={14} className="text-emerald-600 shrink-0" />
+                              <span>Configuração Avançada ({activeRulesCount}/15 regras)</span>
+                              {(isLabStrategy || activeSubPool !== 60 || logicOptions.portfolioSeed !== undefined) && (
                                 <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-black">
-                                  Ativo
+                                  Custom
                                 </span>
                               )}
                             </span>
-                            {showExperimentalStrategies ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                            {showManualRules ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
                           </button>
 
-                          {showExperimentalStrategies && (
-                            <div className="p-2.5 pt-1 space-y-2.5 border-t border-slate-200/80 bg-white">
-                              <div className="grid grid-cols-2 gap-1.5">
-                                {(['momentum', 'cycle_delay', 'cooccurrence', 'entropy_shannon'] as const).map(id => {
-                                  const meta = STRATEGY_CATALOG[id];
-                                  const isActive = activeStrategy === id;
-                                  return (
-                                    <button
-                                      key={id}
-                                      type="button"
-                                      onClick={() => setLogicOptions(prev => ({ ...prev, calculationStrategy: id }))}
-                                      className={`p-2 rounded-xl text-left border transition-all text-xs cursor-pointer ${
-                                        isActive
-                                          ? 'border-emerald-500 bg-emerald-50/80 shadow-sm ring-1 ring-emerald-500'
-                                          : 'border-slate-200 bg-slate-50/50 hover:bg-slate-100 text-slate-700'
-                                      }`}
-                                    >
-                                      <div className="flex items-center justify-between gap-1">
-                                        <span className="font-black text-[11px] text-slate-900 truncate">{meta.badge}</span>
-                                        {isActive && <Check size={12} className="text-emerald-700 shrink-0" />}
-                                      </div>
-                                      <p className="text-[10px] text-slate-500 leading-tight mt-0.5 truncate">{meta.description}</p>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-
-                              {currentLottery === 'megasena' && generationModeTab === 'portfolio' && activeStrategy === 'combinatorial_cover' && (
-                                <div className="p-2 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-                                  <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
-                                    <span>Sub-Pool de Concentração:</span>
-                                    <span className="text-emerald-700 font-black">
-                                      {activeSubPool === 60 ? '60/60 (Padrão)' : `${activeSubPool}/60 Dez.`}
+                          {showManualRules && (
+                            <div className="p-3 space-y-4 border-t border-slate-200/80 bg-white">
+                              {/* Seed & Pós-Otimização da Híbrida */}
+                              {currentLottery === 'megasena' && activeStrategy === 'hybrid_combinatorial' && (
+                                <div className="p-2.5 rounded-xl bg-cyan-50/70 border border-cyan-200 space-y-2">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10px] font-black text-cyan-950 uppercase tracking-wide">
+                                      Seed Determinística (Híbrida)
                                     </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLogicOptions(prev => ({
+                                          ...prev,
+                                          portfolioSeed: Math.floor(100000 + Math.random() * 899999)
+                                        }))
+                                      }
+                                      className="text-[10px] font-black text-cyan-800 hover:text-cyan-950 underline cursor-pointer"
+                                    >
+                                      Gerar Nova Seed
+                                    </button>
                                   </div>
-                                  <div className="grid grid-cols-5 gap-1">
-                                    {[60, 42, 36, 30, 24].map(k => (
+                                  <div className="flex items-center gap-2">
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      placeholder="Automática (salva na carteira)"
+                                      value={logicOptions.portfolioSeed ?? ''}
+                                      onChange={e => {
+                                        const val = e.target.value.trim();
+                                        setLogicOptions(prev => ({
+                                          ...prev,
+                                          portfolioSeed: val === '' ? undefined : Math.max(1, Math.trunc(Number(val) || 1))
+                                        }));
+                                      }}
+                                      className="flex-1 px-2.5 py-1.5 rounded-lg border border-cyan-200 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                                    />
+                                    {logicOptions.portfolioSeed !== undefined && (
                                       <button
-                                        key={k}
                                         type="button"
-                                        onClick={() => setLogicOptions(prev => ({ ...prev, portfolioSubPoolSize: k }))}
-                                        className={`py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
-                                          activeSubPool === k
-                                            ? 'bg-emerald-700 text-white border-emerald-700'
+                                        onClick={() => setLogicOptions(prev => ({ ...prev, portfolioSeed: undefined }))}
+                                        className="px-2 py-1.5 rounded-lg text-[10px] font-bold bg-white border border-cyan-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                                      >
+                                        Auto
+                                      </button>
+                                    )}
+                                  </div>
+                                  <label className="flex items-center gap-2 text-[10px] font-bold text-cyan-900 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(logicOptions.hybridPostOptimization)}
+                                      onChange={e =>
+                                        setLogicOptions(prev => ({ ...prev, hybridPostOptimization: e.target.checked }))
+                                      }
+                                      className="rounded text-cyan-700 focus:ring-cyan-500 w-3.5 h-3.5"
+                                    />
+                                    <span>Ativar Etapa 2: Refinamento por Busca Local</span>
+                                  </label>
+                                </div>
+                              )}
+
+                              {/* Perfil Combinatório & Sub-Pool (quando Cobertura Pura) */}
+                              {currentLottery === 'megasena' && activeStrategy === 'combinatorial_cover' && (
+                                <div className="space-y-2">
+                                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                                    <span className="text-[10px] font-bold text-slate-700 block">
+                                      Perfil Combinatório (Cobertura Pura):
+                                    </span>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => setLogicOptions(prev => ({ ...prev, strictPlausibilityFilter: true }))}
+                                        className={`px-2 py-1.5 rounded-lg text-left border cursor-pointer transition-all ${
+                                          logicOptions.strictPlausibilityFilter !== false
+                                            ? 'bg-indigo-700 text-white border-indigo-700'
                                             : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                                         }`}
                                       >
-                                        {k === 60 ? '60' : k}
+                                        <span className="text-[10px] font-black block">Plausível (Rec.)</span>
+                                        <span className={`text-[9px] block ${logicOptions.strictPlausibilityFilter !== false ? 'text-indigo-100' : 'text-slate-500'}`}>
+                                          Clusters densos
+                                        </span>
                                       </button>
-                                    ))}
+                                      <button
+                                        type="button"
+                                        onClick={() => setLogicOptions(prev => ({ ...prev, strictPlausibilityFilter: false }))}
+                                        className={`px-2 py-1.5 rounded-lg text-left border cursor-pointer transition-all ${
+                                          logicOptions.strictPlausibilityFilter === false
+                                            ? 'bg-indigo-700 text-white border-indigo-700'
+                                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        <span className="text-[10px] font-black block">Cobertura Máxima</span>
+                                        <span className={`text-[9px] block ${logicOptions.strictPlausibilityFilter === false ? 'text-indigo-100' : 'text-slate-500'}`}>
+                                          Sem filtro espacial
+                                        </span>
+                                      </button>
+                                    </div>
                                   </div>
-                                  {activeSubPool < 60 && (
-                                    <p className="text-[10px] text-slate-600 leading-snug">
-                                      P(&ge;3 no pool) = <strong>{pAtLeast3.toFixed(1)}%</strong> · P(Sena no pool) = <strong>{p6.toFixed(2)}%</strong> (reduz pares totais vs K=60).
-                                    </p>
-                                  )}
+
+                                  <div className="p-2 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                                    <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
+                                      <span>Sub-Pool de Dezenas:</span>
+                                      <span className="text-emerald-700 font-black">
+                                        {activeSubPool === 60 ? '60/60 (Todas)' : `${activeSubPool}/60 Dez.`}
+                                      </span>
+                                    </div>
+                                    <div className="grid grid-cols-5 gap-1">
+                                      {[60, 42, 36, 30, 24].map(k => (
+                                        <button
+                                          key={k}
+                                          type="button"
+                                          onClick={() => setLogicOptions(prev => ({ ...prev, portfolioSubPoolSize: k }))}
+                                          className={`py-1 rounded-lg text-[10px] font-black border cursor-pointer transition-all ${
+                                            activeSubPool === k
+                                              ? 'bg-emerald-700 text-white border-emerald-700'
+                                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                          }`}
+                                        >
+                                          {k}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
                                 </div>
                               )}
+
+                              {/* Estratégias de Laboratório */}
+                              <div className="space-y-2">
+                                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md inline-block">
+                                  Estratégias de Laboratório (Alternativas)
+                                </span>
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {(['balanced', 'momentum', 'cycle_delay', 'cooccurrence', 'entropy_shannon'] as const).map(id => {
+                                    const meta = STRATEGY_CATALOG[id];
+                                    const isActive = activeStrategy === id;
+                                    return (
+                                      <button
+                                        key={id}
+                                        type="button"
+                                        onClick={() => setLogicOptions(prev => ({ ...prev, calculationStrategy: id }))}
+                                        className={`p-2 rounded-xl text-left border transition-all text-xs cursor-pointer ${
+                                          isActive
+                                            ? 'border-amber-500 bg-amber-50 shadow-sm ring-1 ring-amber-500'
+                                            : 'border-slate-200 bg-slate-50/50 hover:bg-slate-100 text-slate-700'
+                                        }`}
+                                      >
+                                        <div className="flex items-center justify-between gap-1">
+                                          <span className="font-black text-[11px] text-slate-900 truncate">{meta.badge}</span>
+                                          {isActive && <Check size={12} className="text-amber-700 shrink-0" />}
+                                        </div>
+                                        <p className="text-[10px] text-slate-500 leading-tight mt-0.5 truncate">{meta.description}</p>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              {/* ANÁLISE HISTÓRICA DE TERNOS E QUADRAS (Mega-Sena) */}
+                              {currentLottery === 'megasena' && (() => {
+                                const hCfg = { ...DEFAULT_HISTORICAL_SCORING_CONFIG, ...(logicOptions.historicalScoring || {}) };
+                                const updateHCfg = (patch: Partial<typeof hCfg>) =>
+                                  setLogicOptions(prev => ({
+                                    ...prev,
+                                    historicalScoring: {
+                                      ...DEFAULT_HISTORICAL_SCORING_CONFIG,
+                                      ...(prev.historicalScoring || {}),
+                                      ...patch
+                                    }
+                                  }));
+                                const rawSum = (hCfg.enableTernoAnalysis ? hCfg.ternoWeightPct : 0) + (hCfg.enableQuadraAnalysis ? hCfg.quadraWeightPct : 0);
+                                const normT = rawSum > 0 && hCfg.enableTernoAnalysis ? Math.round((hCfg.ternoWeightPct / rawSum) * 100) : 0;
+                                const normQ = rawSum > 0 && hCfg.enableQuadraAnalysis ? 100 - normT : 0;
+                                return (
+                                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 overflow-hidden">
+                                    <button
+                                      type="button"
+                                      onClick={() => setShowHistoricalTqConfig(prev => !prev)}
+                                      className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-indigo-50 transition-colors cursor-pointer"
+                                    >
+                                      <div>
+                                        <span className="text-[10px] font-black uppercase tracking-wider text-indigo-950 block">
+                                          ANÁLISE HISTÓRICA DE TERNOS E QUADRAS
+                                        </span>
+                                        <span className="text-[9px] font-semibold text-indigo-700">
+                                          {hCfg.enableTernoAnalysis || hCfg.enableQuadraAnalysis
+                                            ? `Ativo (${normT}% Ternos / ${normQ}% Quadras · Janela ${hCfg.enableRecentAnalysis ? `${hCfg.recentWindowSize}c` : 'Off'})`
+                                            : 'Desativado (somente cobertura combinatória)'}
+                                        </span>
+                                      </div>
+                                      {showHistoricalTqConfig ? <ChevronUp size={14} className="text-indigo-700" /> : <ChevronDown size={14} className="text-indigo-700" />}
+                                    </button>
+
+                                    {showHistoricalTqConfig && (
+                                      <div className="p-3 pt-2 border-t border-indigo-200/70 bg-white space-y-2.5 text-xs">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                          <label className="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={hCfg.enableTernoAnalysis}
+                                              onChange={e => updateHCfg({ enableTernoAnalysis: e.target.checked })}
+                                              className="rounded text-indigo-700 w-3.5 h-3.5"
+                                            />
+                                            <span className="text-[11px] font-bold text-slate-800">Análise histórica de ternos</span>
+                                          </label>
+                                          <label className="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={hCfg.enableQuadraAnalysis}
+                                              onChange={e => updateHCfg({ enableQuadraAnalysis: e.target.checked })}
+                                              className="rounded text-indigo-700 w-3.5 h-3.5"
+                                            />
+                                            <span className="text-[11px] font-bold text-slate-800">Análise histórica de quadras</span>
+                                          </label>
+                                          <label className="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={hCfg.enableRecentAnalysis}
+                                              onChange={e => updateHCfg({ enableRecentAnalysis: e.target.checked })}
+                                              className="rounded text-indigo-700 w-3.5 h-3.5"
+                                            />
+                                            <span className="text-[11px] font-bold text-slate-800">Análise histórica recente</span>
+                                          </label>
+                                          <label className="flex items-center gap-2 p-1.5 rounded-lg bg-slate-50 border border-slate-200 cursor-pointer">
+                                            <input
+                                              type="checkbox"
+                                              checked={hCfg.penalizeReincidence}
+                                              onChange={e => updateHCfg({ penalizeReincidence: e.target.checked })}
+                                              className="rounded text-indigo-700 w-3.5 h-3.5"
+                                            />
+                                            <span className="text-[11px] font-bold text-slate-800">Penalizar reincidência suavemente</span>
+                                          </label>
+                                        </div>
+
+                                        <div className="space-y-1">
+                                          <div className="flex items-center justify-between text-[10px] font-bold text-slate-700">
+                                            <span>Janela recente de concursos:</span>
+                                            <span className="text-indigo-700 font-black">
+                                              {hCfg.enableRecentAnalysis ? `Últimos ${hCfg.recentWindowSize}` : 'Inativa'}
+                                            </span>
+                                          </div>
+                                          <div className="grid grid-cols-5 gap-1">
+                                            {([10, 20, 30, 62, 100] as RecentHistoryWindowSize[]).map(w => (
+                                              <button
+                                                key={w}
+                                                type="button"
+                                                disabled={!hCfg.enableRecentAnalysis}
+                                                onClick={() => updateHCfg({ recentWindowSize: w })}
+                                                className={`py-1 rounded-lg text-[10px] font-black border cursor-pointer disabled:opacity-40 transition-all ${
+                                                  hCfg.recentWindowSize === w
+                                                    ? 'bg-indigo-700 text-white border-indigo-700'
+                                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                                                }`}
+                                              >
+                                                {w}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        </div>
+
+                                        <div className="grid grid-cols-2 gap-2.5 pt-1">
+                                          <div>
+                                            <div className="flex justify-between text-[10px] font-bold text-slate-700 mb-0.5">
+                                              <span>Peso Ternos</span>
+                                              <span className="font-mono text-indigo-800">{hCfg.ternoWeightPct}% (ef. {normT}%)</span>
+                                            </div>
+                                            <input
+                                              type="range"
+                                              min={0}
+                                              max={100}
+                                              step={5}
+                                              disabled={!hCfg.enableTernoAnalysis}
+                                              value={hCfg.ternoWeightPct}
+                                              onChange={e => updateHCfg({ ternoWeightPct: Number(e.target.value) })}
+                                              className="w-full accent-indigo-700"
+                                            />
+                                          </div>
+                                          <div>
+                                            <div className="flex justify-between text-[10px] font-bold text-slate-700 mb-0.5">
+                                              <span>Peso Quadras</span>
+                                              <span className="font-mono text-indigo-800">{hCfg.quadraWeightPct}% (ef. {normQ}%)</span>
+                                            </div>
+                                            <input
+                                              type="range"
+                                              min={0}
+                                              max={100}
+                                              step={5}
+                                              disabled={!hCfg.enableQuadraAnalysis}
+                                              value={hCfg.quadraWeightPct}
+                                              onChange={e => updateHCfg({ quadraWeightPct: Number(e.target.value) })}
+                                              className="w-full accent-indigo-700"
+                                            />
+                                          </div>
+                                        </div>
+
+                                        <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[10px]">
+                                          <span className="text-slate-500 leading-tight">
+                                            Critério descritivo e secundário (não elimina jogos e não prevê sorteios futuros).
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => openAnalytics('stats')}
+                                            className="shrink-0 font-black text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+                                          >
+                                            Painel Universo
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+
+                              {/* Regras Manuais & Pilares */}
+                              <div className="space-y-2 pt-2 border-t border-slate-100">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md inline-block">
+                                    Regras Manuais da Cartela ({activeRulesCount}/15)
+                                  </span>
+                                  <div className="flex space-x-1 text-[10px] font-bold">
+                                    <button type="button" onClick={() => toggleAllRules(true)} className="text-emerald-700 hover:underline px-1 cursor-pointer">
+                                      Todas
+                                    </button>
+                                    <span className="text-slate-300">|</span>
+                                    <button type="button" onClick={() => toggleAllRules(false)} className="text-slate-500 hover:underline px-1 cursor-pointer">
+                                      Nenhuma
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer bg-amber-50/30 border border-amber-100/60">
+                                    <input type="checkbox" checked={Boolean(logicOptions.useAdvancedDuques)} onChange={(e) => setLogicOptions({ ...logicOptions, useAdvancedDuques: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Duques da Mega-Sena (Pares Históricos)</span>
+                                      <span className="text-[10px] text-slate-500">Duplas com maior afinidade histórica</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={Boolean(logicOptions.frameAndCenterBalance)} onChange={(e) => setLogicOptions({ ...logicOptions, frameAndCenterBalance: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Equilíbrio Moldura x Centro</span>
+                                      <span className="text-[10px] text-slate-500">2–4 na moldura e 2–4 no centro</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={Boolean(logicOptions.balancePrimesAndFibonacci)} onChange={(e) => setLogicOptions({ ...logicOptions, balancePrimesAndFibonacci: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Primos &amp; Fibonacci Balanceados</span>
+                                      <span className="text-[10px] text-slate-500">1 a 3 primos e até 2 de Fibonacci</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={Boolean(logicOptions.paretoTopSelection)} onChange={(e) => setLogicOptions({ ...logicOptions, paretoTopSelection: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Princípio de Pareto (Top 12 Dezenas)</span>
+                                      <span className="text-[10px] text-slate-500">1 a 3 dezenas do Top 20% histórico</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={Boolean(logicOptions.includeCycleDezenas)} onChange={(e) => setLogicOptions({ ...logicOptions, includeCycleDezenas: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Dezenas Faltantes do Ciclo Atual</span>
+                                      <span className="text-[10px] text-slate-500">Prioriza dezenas para fechar o ciclo</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={Boolean(logicOptions.multiplesOfThreeBalance)} onChange={(e) => setLogicOptions({ ...logicOptions, multiplesOfThreeBalance: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Múltiplos de Três</span>
+                                      <span className="text-[10px] text-slate-500">1 a 3 múltiplos de 3</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={Boolean(logicOptions.rowAndColDispersion)} onChange={(e) => setLogicOptions({ ...logicOptions, rowAndColDispersion: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Dispersão em Linhas &amp; Colunas</span>
+                                      <span className="text-[10px] text-slate-500">Máximo 2 dezenas na mesma linha/coluna</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={logicOptions.repeat1to2} onChange={(e) => setLogicOptions({ ...logicOptions, repeat1to2: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Repetição de 1–2 dezenas</span>
+                                      <span className="text-[10px] text-slate-500">Mantém 1 ou 2 do sorteio anterior</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={logicOptions.balanceEvenOdd} onChange={(e) => setLogicOptions({ ...logicOptions, balanceEvenOdd: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Equilíbrio Par / Ímpar</span>
+                                      <span className="text-[10px] text-slate-500">Proporção 3P/3I ou 4P/2I</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={logicOptions.sum160to240} onChange={(e) => setLogicOptions({ ...logicOptions, sum160to240: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Soma entre 160 – 240</span>
+                                      <span className="text-[10px] text-slate-500">Zona de Ouro histórica</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={logicOptions.spreadDistribution} onChange={(e) => setLogicOptions({ ...logicOptions, spreadDistribution: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Distribuição espalhada</span>
+                                      <span className="text-[10px] text-slate-500">Ocupa pelo menos 3 quadrantes</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={logicOptions.concentrate20to50} onChange={(e) => setLogicOptions({ ...logicOptions, concentrate20to50: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Concentração no intervalo 20–50</span>
+                                      <span className="text-[10px] text-slate-500">Miolo estatístico histórico</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={logicOptions.max2Consecutive} onChange={(e) => setLogicOptions({ ...logicOptions, max2Consecutive: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Máximo 2 consecutivas</span>
+                                      <span className="text-[10px] text-slate-500">Evita sequências longas</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={logicOptions.max2IdenticalEndings} onChange={(e) => setLogicOptions({ ...logicOptions, max2IdenticalEndings: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Máximo 2 finais iguais</span>
+                                      <span className="text-[10px] text-slate-500">Evita excesso da mesma terminação</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer">
+                                    <input type="checkbox" checked={Boolean(logicOptions.preferHistoricalHotNumbers)} onChange={(e) => setLogicOptions({ ...logicOptions, preferHistoricalHotNumbers: e.target.checked })} className="mt-0.5 rounded text-emerald-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-bold text-slate-800 block">Priorizar Top Histórico Oficial</span>
+                                      <span className="text-[10px] text-slate-500">Favorece dezenas mais sorteadas</span>
+                                    </div>
+                                  </label>
+
+                                  <label className="flex items-start space-x-2 p-2 rounded-xl hover:bg-indigo-50/70 cursor-pointer border border-indigo-200/80 bg-indigo-50/30">
+                                    <input type="checkbox" checked={logicOptions.strictPlausibilityFilter !== false} onChange={(e) => setLogicOptions({ ...logicOptions, strictPlausibilityFilter: e.target.checked })} className="mt-0.5 rounded text-indigo-600 w-4 h-4" />
+                                    <div>
+                                      <span className="text-xs font-black text-indigo-950 block">Filtro de Plausibilidade Histórica</span>
+                                      <span className="text-[10px] text-slate-600">Descarta sequências anômalas e centraliza no cluster principal</span>
+                                    </div>
+                                  </label>
+
+                                  <div className="p-2 rounded-xl border border-emerald-200 bg-emerald-50/40 space-y-1">
+                                    <label className="flex items-start space-x-2 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(logicOptions.useTernoStatsBoost && logicOptions.ternoBoostProfile?.lottery === currentLottery)}
+                                        disabled={!logicOptions.ternoBoostProfile || logicOptions.ternoBoostProfile.lottery !== currentLottery}
+                                        onChange={(e) => setLogicOptions({ ...logicOptions, useTernoStatsBoost: e.target.checked })}
+                                        className="mt-0.5 rounded text-emerald-600 w-4 h-4 disabled:opacity-40"
+                                      />
+                                      <div className="flex-1">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-xs font-black text-emerald-950">
+                                            Reforço Terno+ ({currentLottery === 'lotofacil' ? '11+' : '3+ Dez.'})
+                                          </span>
+                                          <button type="button" onClick={() => openCompare('backtesting')} className="text-[10px] font-black text-emerald-700 underline cursor-pointer">
+                                            Backtesting
+                                          </button>
+                                        </div>
+                                      </div>
+                                    </label>
+                                  </div>
+                                </div>
+                              </div>
                             </div>
                           )}
                         </div>
@@ -3202,121 +4125,7 @@ const App: React.FC = () => {
                     );
                   })()}
 
-                  {/* Aba 1: Carteira Otimizada (Botão Principal de Lote) */}
-                  {generationModeTab === 'portfolio' && (
-                    <div className="space-y-3 pt-1">
-                      <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                        <span>Quantidade de Jogos Únicos:</span>
-                        <div className="flex items-center gap-1">
-                          {[10, 30, 55, 78].map(sz => (
-                            <button
-                              key={sz}
-                              type="button"
-                              onClick={() => setPortfolioBatchSize(sz)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-black border cursor-pointer transition-all ${
-                                portfolioBatchSize === sz
-                                  ? 'bg-slate-900 text-white border-slate-900'
-                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                              }`}
-                            >
-                              {sz}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={handleGeneratePortfolioBatch}
-                        disabled={isRuleGenerating}
-                        className={`w-full text-white py-3.5 px-4 rounded-2xl font-black text-xs sm:text-sm transition-all flex items-center justify-center space-x-2 shadow-md active:scale-[0.99] cursor-pointer disabled:opacity-50 ${
-                          logicOptions.calculationStrategy === 'hybrid_combinatorial'
-                            ? 'bg-cyan-700 hover:bg-cyan-800'
-                            : 'bg-slate-900 hover:bg-slate-800'
-                        }`}
-                      >
-                        <Layers size={16} className={logicOptions.calculationStrategy === 'hybrid_combinatorial' ? 'text-cyan-200' : 'text-emerald-400'} />
-                        <span>
-                          {logicOptions.calculationStrategy === 'hybrid_combinatorial'
-                            ? `GERAR ${portfolioBatchSize} JOGOS (${betCount} DEZ.) — HÍBRIDA`
-                            : `GERAR ${portfolioBatchSize} JOGOS ÚNICOS (${betCount} DEZ.)`}
-                        </span>
-                      </button>
-
-                      {lastBatchCoverage && (
-                        <div className="p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200 text-[10px] text-emerald-950 font-semibold space-y-0.5">
-                          <div className="flex justify-between">
-                            <span>Distintos: <strong>{lastBatchCoverage.distinctGames}/{lastBatchCoverage.totalGames}</strong></span>
-                            <span>Dezenas: <strong>{lastBatchCoverage.distinctNumbers}/{lastBatchCoverage.subPoolSize ?? 60}</strong></span>
-                          </div>
-                          <div className="flex justify-between">
-                            <span>Pares Únicos: <strong>{lastBatchCoverage.uniquePairs} ({lastBatchCoverage.pairCoveragePct.toFixed(1)}%)</strong></span>
-                            <span>
-                              Gini: <strong>{lastBatchCoverage.giniCoefficient.toFixed(3)}</strong>
-                              {typeof lastBatchCoverage.maxFreq === 'number' ? <> · Máx: <strong>{lastBatchCoverage.maxFreq}x</strong></> : null}
-                            </span>
-                          </div>
-                          {(lastBatchCoverage.uniqueTriples !== undefined || lastBatchCoverage.seedUsed !== undefined) && (
-                            <div className="flex justify-between text-emerald-800 pt-0.5 border-t border-emerald-200/70">
-                              <span>
-                                Trincas: <strong>{lastBatchCoverage.uniqueTriples ?? 0}</strong>
-                                {lastBatchCoverage.tripleCoveragePct !== undefined ? ` (${lastBatchCoverage.tripleCoveragePct.toFixed(2)}%)` : ''}
-                              </span>
-                              <span>
-                                {lastBatchCoverage.seedUsed !== undefined ? (
-                                  <>Seed: <strong className="font-mono">{lastBatchCoverage.seedUsed}</strong></>
-                                ) : lastBatchCoverage.pctSum160to240 !== undefined ? (
-                                  <>Soma ideal: <strong>{lastBatchCoverage.pctSum160to240.toFixed(0)}%</strong></>
-                                ) : null}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Aba 2: 1 Jogo / Preencher Cartela / Surpresinha */}
-                  {generationModeTab === 'single' && (
-                    <div className="space-y-2.5 pt-1">
-                      <button 
-                        type="button"
-                        onClick={handleQuickRuleGenerate}
-                        disabled={isRuleGenerating}
-                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3.5 px-4 rounded-2xl font-black text-xs sm:text-sm transition-all flex items-center justify-center space-x-2 shadow-md active:scale-[0.99] cursor-pointer disabled:opacity-50"
-                      >
-                        <Zap size={16} />
-                        <span>GERAR E SALVAR 1 JOGO ({betCount} DEZ.)</span>
-                      </button>
-
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={handleFillBoardWithRules}
-                          disabled={isRuleGenerating}
-                          className="bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 py-2.5 px-3 rounded-xl font-bold text-xs transition-all flex items-center justify-center space-x-1.5 cursor-pointer"
-                        >
-                          <Grid3X3 size={14} className="text-emerald-700" />
-                          <span>Preencher ({betCount} dez.)</span>
-                        </button>
-
-                        <button 
-                          type="button"
-                          onClick={generateSurpresinha} 
-                          className="bg-slate-100 text-slate-800 py-2.5 px-3 rounded-xl font-bold hover:bg-slate-200 transition-all flex items-center justify-center space-x-1.5 text-xs cursor-pointer"
-                        >
-                          <Dice5 size={15} />
-                          <span>Surpresinha ({betCount})</span>
-                        </button>
-                      </div>
-
-                      <p className="text-[10px] text-slate-500 leading-snug">
-                        “Preencher” marca {betCount} dezenas à esquerda sem salvar ainda; “Gerar e Salvar 1 Jogo” e “Surpresinha” já registram no Histórico.
-                      </p>
-                    </div>
-                  )}
-
-                  {/* Aba 3: Geração via Inteligência Artificial (Gemini) */}
+                  {/* 4. Modo IA Gemini */}
                   {generationModeTab === 'ai' && (
                     <div className="space-y-3 pt-1">
                       <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-700 leading-relaxed">
@@ -3328,7 +4137,7 @@ const App: React.FC = () => {
                             : `Zona de Ouro Mega-Sena (${betCount === 6 ? '160–240' : `${Math.round((160 * betCount) / 6)}–${Math.round((240 * betCount) / 6)}`})`}
                         </p>
                         <p className="text-[11px] text-slate-600">
-                          Consulta o Concurso Oficial <strong>#{activeOfficialDraw.contestNumber}</strong> ({activeOfficialDraw.numbers.map(n => n.toString().padStart(2, '0')).join(' ')}) e gera apostas de <strong>{betCount} dezenas</strong> com desduplicação garantida.
+                          Consulta o Concurso Oficial <strong>#{activeOfficialDraw.contestNumber}</strong> ({activeOfficialDraw.numbers.map(n => n.toString().padStart(2, '0')).join(' ')}) e gera apostas de <strong>{betCount} dezenas</strong> validando contra acertos históricos.
                         </p>
                       </div>
 
@@ -3375,340 +4184,6 @@ const App: React.FC = () => {
                     </div>
                   )}
                 </div>
-              </div>
-
-              {/* Card 3: Regras Estatísticas e Análise Avançada Selecionáveis (Recolhível) */}
-              <div className="bg-white rounded-3xl p-4 sm:p-5 border border-emerald-100 shadow-sm space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowManualRules(prev => !prev)}
-                    className="flex items-center gap-2 text-left cursor-pointer flex-1"
-                  >
-                    <SlidersHorizontal size={17} className="text-emerald-600 shrink-0" />
-                    <div>
-                      <h3 className="text-sm font-black text-emerald-950">
-                        Ajustes Finos &amp; Regras Manuais
-                      </h3>
-                      <span className="text-[11px] text-emerald-700 font-semibold">
-                        {activeRulesCount} de 15 regras ativas
-                        {logicOptions.useTernoStatsBoost && logicOptions.ternoBoostProfile?.lottery === currentLottery ? ' · Reforço Terno+ ON' : ''}
-                      </span>
-                    </div>
-                  </button>
-
-                  <div className="flex items-center gap-2 text-[10px] font-bold">
-                    {showManualRules && (
-                      <div className="flex space-x-1">
-                        <button 
-                          type="button"
-                          onClick={() => toggleAllRules(true)}
-                          className="text-emerald-700 hover:underline px-1.5 py-0.5 cursor-pointer"
-                        >
-                          Todas
-                        </button>
-                        <span className="text-slate-300">|</span>
-                        <button 
-                          type="button"
-                          onClick={() => toggleAllRules(false)}
-                          className="text-slate-500 hover:underline px-1.5 py-0.5 cursor-pointer"
-                        >
-                          Nenhuma
-                        </button>
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowManualRules(prev => !prev)}
-                      className="px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <span>{showManualRules ? 'Recolher' : 'Configurar'}</span>
-                      {showManualRules ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                    </button>
-                  </div>
-                </div>
-
-                {showManualRules && (
-                  <div className="pt-2 border-t border-slate-100 space-y-4">
-                {/* Subseção: Pilares da Análise Avançada (3.071 Concursos) */}
-                <div className="space-y-2">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md inline-block">
-                    Pilares da Análise Avançada Oficial
-                  </span>
-
-                  {/* Avançada 1: Duques */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors bg-amber-50/30 border border-amber-100/60">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(logicOptions.useAdvancedDuques)} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, useAdvancedDuques: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Duques da Mega-Sena (Pares Históricos)</span>
-                      <span className="text-[10px] text-slate-500">Sorteia duplas com maior afinidade comprovada (ex: 10-53, 33-42, 05-37)</span>
-                    </div>
-                  </label>
-
-                  {/* Avançada 2: Moldura x Centro */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(logicOptions.frameAndCenterBalance)} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, frameAndCenterBalance: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Equilíbrio Moldura x Centro</span>
-                      <span className="text-[10px] text-slate-500">Distribui 2–4 na moldura e 2–4 no centro (76% dos sorteios)</span>
-                    </div>
-                  </label>
-
-                  {/* Avançada 3: Primos e Fibonacci */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(logicOptions.balancePrimesAndFibonacci)} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, balancePrimesAndFibonacci: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Primos & Fibonacci Balanceados</span>
-                      <span className="text-[10px] text-slate-500">Exige 1 a 3 primos e até 2 de Fibonacci (88% dos sorteios)</span>
-                    </div>
-                  </label>
-
-                  {/* Avançada 4: Pareto */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(logicOptions.paretoTopSelection)} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, paretoTopSelection: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Princípio de Pareto (Top 12 Dezenas)</span>
-                      <span className="text-[10px] text-slate-500">Contempla 1 a 3 dezenas do Top 20% histórico que concentra mais prêmios</span>
-                    </div>
-                  </label>
-
-                  {/* Avançada 5: Ciclo Atual */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(logicOptions.includeCycleDezenas)} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, includeCycleDezenas: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Dezenas Faltantes do Ciclo Atual</span>
-                      <span className="text-[10px] text-slate-500">Prioriza dezenas em busca do fechamento do ciclo corrente</span>
-                    </div>
-                  </label>
-
-                  {/* Avançada 6: Múltiplos de 3 */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(logicOptions.multiplesOfThreeBalance)} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, multiplesOfThreeBalance: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Múltiplos de Três</span>
-                      <span className="text-[10px] text-slate-500">Exige 1 a 3 números múltiplos de 3 (83,4% de frequência)</span>
-                    </div>
-                  </label>
-
-                  {/* Avançada 7: Linhas e Colunas */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(logicOptions.rowAndColDispersion)} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, rowAndColDispersion: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Dispersão em Linhas & Colunas</span>
-                      <span className="text-[10px] text-slate-500">No máximo 2 dezenas na mesma linha ou coluna da cartela</span>
-                    </div>
-                  </label>
-                </div>
-
-                {/* Subseção: Regras Clássicas da Cartela */}
-                <div className="space-y-2 pt-2 border-t border-slate-100">
-                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md inline-block">
-                    Regras Fundamentais da Cartela
-                  </span>
-
-                  {/* Regra 1 */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={logicOptions.repeat1to2} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, repeat1to2: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Repetição de 1–2 dezenas</span>
-                      <span className="text-[10px] text-slate-500">Mantém 1 ou 2 números do sorteio de referência anterior</span>
-                    </div>
-                  </label>
-
-                  {/* Regra 2 */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={logicOptions.balanceEvenOdd} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, balanceEvenOdd: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Equilíbrio Par / Ímpar</span>
-                      <span className="text-[10px] text-slate-500">Exige proporção 3P/3I ou 4P/2I (81% dos sorteios)</span>
-                    </div>
-                  </label>
-
-                  {/* Regra 3 */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={logicOptions.sum160to240} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, sum160to240: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Soma entre 160 – 240</span>
-                      <span className="text-[10px] text-slate-500">Zona de Ouro onde ocorrem mais de 78% dos prêmios</span>
-                    </div>
-                  </label>
-
-                  {/* Regra 4 */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={logicOptions.spreadDistribution} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, spreadDistribution: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Distribuição espalhada</span>
-                      <span className="text-[10px] text-slate-500">Ocupa pelo menos 3 quadrantes da cartela</span>
-                    </div>
-                  </label>
-
-                  {/* Regra 5 */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={logicOptions.concentrate20to50} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, concentrate20to50: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Concentração no intervalo 20–50</span>
-                      <span className="text-[10px] text-slate-500">Miolo estatístico com maior incidência histórica</span>
-                    </div>
-                  </label>
-
-                  {/* Regra 6 */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={logicOptions.max2Consecutive} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, max2Consecutive: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Máximo 2 consecutivas</span>
-                      <span className="text-[10px] text-slate-500">Evita sequências improváveis (como 12, 13, 14)</span>
-                    </div>
-                  </label>
-
-                  {/* Regra 7 */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={logicOptions.max2IdenticalEndings} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, max2IdenticalEndings: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Máximo 2 finais iguais</span>
-                      <span className="text-[10px] text-slate-500">Impede acumulação de terminação (ex: 14, 24, 34)</span>
-                    </div>
-                  </label>
-
-                  {/* Regra 8 - Histórico Oficial */}
-                  <label className="flex items-start space-x-2.5 p-2 rounded-xl hover:bg-emerald-50/50 cursor-pointer transition-colors">
-                    <input 
-                      type="checkbox" 
-                      checked={Boolean(logicOptions.preferHistoricalHotNumbers)} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, preferHistoricalHotNumbers: e.target.checked })} 
-                      className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4" 
-                    />
-                    <div>
-                      <span className="text-xs font-bold text-slate-800 block">Priorizar Top Histórico Oficial</span>
-                      <span className="text-[10px] text-slate-500">Favorece dezenas mais sorteadas em todos os concursos oficiais</span>
-                    </div>
-                  </label>
-
-                  {/* Regra 9 - Filtro de Plausibilidade Histórica (Centralizar nos clusters de máxima densidade) */}
-                  <label className="flex items-start space-x-2.5 p-2.5 rounded-xl hover:bg-indigo-50/70 cursor-pointer transition-colors border border-indigo-200/80 bg-indigo-50/30 col-span-1 sm:col-span-2">
-                    <input 
-                      type="checkbox" 
-                      checked={logicOptions.strictPlausibilityFilter !== false} 
-                      onChange={(e) => setLogicOptions({ ...logicOptions, strictPlausibilityFilter: e.target.checked })} 
-                      className="mt-0.5 rounded text-indigo-600 focus:ring-indigo-500 w-4 h-4" 
-                    />
-                    <div>
-                      <div className="flex items-center space-x-1.5">
-                        <span className="text-xs font-black text-indigo-950 block">Filtro de Plausibilidade Histórica (Centralizar nos Clusters Mais Prováveis)</span>
-                        <span className="text-[9px] font-black uppercase bg-indigo-200 text-indigo-900 px-1.5 py-0.2 rounded-full">Recomendado</span>
-                      </div>
-                      <span className="text-[10px] text-slate-600 block mt-0.5">
-                        Descarta automaticamente sequências anômalas (ex: 1,2,3,4,5,6, somas extremas ou assimetrias raras) e centraliza os jogos gerados no cluster que abrange mais de 82% dos resultados reais da Caixa.
-                      </span>
-                    </div>
-                  </label>
-                  {/* Regra 10 - Reforço Estatístico das Simulações que Acertaram Terno (3+ dezenas) */}
-                  <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 col-span-1 sm:col-span-2 space-y-1.5">
-                    <label className="flex items-start space-x-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(logicOptions.useTernoStatsBoost && logicOptions.ternoBoostProfile?.lottery === currentLottery)}
-                        disabled={!logicOptions.ternoBoostProfile || logicOptions.ternoBoostProfile.lottery !== currentLottery}
-                        onChange={(e) => setLogicOptions({ ...logicOptions, useTernoStatsBoost: e.target.checked })}
-                        className="mt-0.5 rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4 disabled:opacity-40"
-                      />
-                      <div className="flex-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-xs font-black text-emerald-950">
-                            Reforço por Simulações de Terno ({currentLottery === 'lotofacil' ? '11+ Acertos' : '3+ Dezenas'})
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => openCompare('backtesting')}
-                            className="text-[11px] font-black text-emerald-700 hover:text-emerald-900 underline cursor-pointer"
-                          >
-                            {logicOptions.ternoBoostProfile?.lottery === currentLottery ? 'Recalibrar no Backtesting' : 'Capturar no Backtesting'}
-                          </button>
-                        </div>
-                        {logicOptions.ternoBoostProfile?.lottery === currentLottery ? (
-                          <span className="text-[10px] text-slate-600 block mt-0.5 tabular-nums">
-                            Base: {logicOptions.ternoBoostProfile.ternoSimulationsCount} de {logicOptions.ternoBoostProfile.sourceSimulationsCount} simulações · Soma {logicOptions.ternoBoostProfile.targetSumMin}–{logicOptions.ternoBoostProfile.targetSumMax} · Foco: {logicOptions.ternoBoostProfile.matchedHotNumbers.slice(0, 6).map(n => n.toString().padStart(2, '0')).join(', ')}
-                          </span>
-                        ) : (
-                          <span className="text-[10px] text-slate-500 block mt-0.5">
-                            Execute o Backtesting (ou use a aba Conferir) para extrair as estatísticas das combinações que acertaram o Terno e usá-las no Gerador e na Análise Avançada.
-                          </span>
-                        )}
-                      </div>
-                    </label>
-                  </div>
-                </div>
-                  </div>
-                )}
               </div>
             </div>
           </div>
@@ -4067,6 +4542,38 @@ const App: React.FC = () => {
                       {tab.label}
                     </button>
                   ))}
+
+                  <button
+                    type="button"
+                    onClick={() => setOnlyFavorites(prev => !prev)}
+                    aria-pressed={onlyFavorites}
+                    className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                      onlyFavorites
+                        ? 'bg-amber-500 text-amber-950 border-amber-400 shadow-sm'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-300'
+                    }`}
+                    title="Exibir somente apostas marcadas como favoritas"
+                  >
+                    <Star size={13} className={onlyFavorites ? 'fill-amber-950 text-amber-950' : 'text-amber-500'} />
+                    <span>Favoritas ({favoritesCount})</span>
+                  </button>
+
+                  {currentLottery !== 'lotofacil' && (
+                    <button
+                      type="button"
+                      onClick={() => setOnlyUnseenQuads(prev => !prev)}
+                      aria-pressed={onlyUnseenQuads}
+                      className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                        onlyUnseenQuads
+                          ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-emerald-50 hover:border-emerald-300'
+                      }`}
+                      title="Exibir somente jogos com 100% de quadras inéditas no histórico"
+                    >
+                      <Grid3X3 size={13} className={onlyUnseenQuads ? 'text-white' : 'text-emerald-600'} />
+                      <span>Quadras Inéditas ({unseenQuadsBetsCount})</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Busca por dezena e ordenação */}
@@ -4121,6 +4628,12 @@ const App: React.FC = () => {
                         Maior nº de acertos (Melhor nos {pastContestsForChecker.length} concursos)
                       </option>
                       <option value="hits_asc">Menor nº de acertos</option>
+                      {currentLottery !== 'lotofacil' && (
+                        <>
+                          <option value="quads_unseen_desc">Mais quadras inéditas</option>
+                          <option value="quads_repeated_desc">Mais quadras já sorteadas</option>
+                        </>
+                      )}
                       <option value="sum_desc">Maior soma</option>
                       <option value="sum_asc">Menor soma</option>
                     </select>
@@ -4214,13 +4727,15 @@ const App: React.FC = () => {
                     </>
                   ) : (
                     <>
-                      {(filterType !== 'all' || searchTerm.trim() !== '' || onlyPrizes || historyMinHits !== 'all') && (
+                      {(filterType !== 'all' || searchTerm.trim() !== '' || onlyPrizes || historyMinHits !== 'all' || onlyFavorites || onlyUnseenQuads) && (
                         <button
                           type="button"
                           onClick={() => {
                             setFilterType('all');
                             setSearchTerm('');
                             setOnlyPrizes(false);
+                            setOnlyFavorites(false);
+                            setOnlyUnseenQuads(false);
                             setHistoryMinHits('all');
                           }}
                           className="px-4 py-2 rounded-xl bg-emerald-600 text-white font-bold text-xs hover:bg-emerald-700 transition-colors cursor-pointer"
@@ -4252,7 +4767,11 @@ const App: React.FC = () => {
                     bet={bet} 
                     drawnNumbers={activeRefNumbers}
                     drawnTrevos={activeRefTrevos}
-                    onDelete={handleDeleteBet} 
+                    extraHistoricalDraws={extraHistoricalDrawsForQuadra}
+                    latestOfficialDraw={latestOfficialDraw}
+                    historicalScoringConfig={logicOptions.historicalScoring}
+                    onDelete={handleDeleteBet}
+                    onToggleFavorite={handleToggleFavorite}
                     onAnalyze={handleAnalyzeBet} 
                     isAnalyzing={analyzingId === bet.id}
                     pastComparison={sortOrder === 'hits_best_past' ? betPastComparisons.map.get(bet.id) : undefined}
@@ -4784,18 +5303,34 @@ const App: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
-                <label className="flex items-center space-x-2 text-xs font-bold text-slate-700 cursor-pointer">
-                  <input 
-                    type="checkbox" 
-                    checked={onlyPrizes} 
-                    onChange={(e) => {
-                      setOnlyPrizes(e.target.checked);
-                      if (e.target.checked) setCheckerHitsFilter('all');
-                    }} 
-                    className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4"
-                  />
-                  <span>Exibir somente jogos premiados</span>
-                </label>
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center space-x-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input 
+                      type="checkbox" 
+                      checked={onlyPrizes} 
+                      onChange={(e) => {
+                        setOnlyPrizes(e.target.checked);
+                        if (e.target.checked) setCheckerHitsFilter('all');
+                      }} 
+                      className="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4"
+                    />
+                    <span>Exibir somente jogos premiados</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => setOnlyFavorites(prev => !prev)}
+                    aria-pressed={onlyFavorites}
+                    className={`px-3 py-1 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                      onlyFavorites
+                        ? 'bg-amber-500 text-amber-950 border-amber-400 shadow-xs'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-300'
+                    }`}
+                  >
+                    <Star size={13} className={onlyFavorites ? 'fill-amber-950 text-amber-950' : 'text-amber-500'} />
+                    <span>Somente favoritas ({favoritesCount})</span>
+                  </button>
+                </div>
 
                 <div className="flex flex-wrap items-center gap-3">
                   {(currentLottery === 'lotofacil' ? checkerHitCounts.elevenPlus > 0 : checkerHitCounts.threePlus > 0) && (
@@ -4821,10 +5356,10 @@ const App: React.FC = () => {
             {checkerFilteredHistory.length === 0 ? (
               <div className="p-8 rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 text-center space-y-2">
                 <p className="text-sm font-bold text-slate-700">
-                  Nenhuma aposta encontrada com o filtro de acertos selecionado.
+                  Nenhuma aposta encontrada com o filtro selecionado.
                 </p>
                 <p className="text-xs text-slate-500">
-                  Selecione "Todas" ou outra quantidade de dezenas acertadas acima para visualizar seus jogos conferidos.
+                  Selecione "Todas" ou ajuste os filtros acima para visualizar seus jogos conferidos.
                 </p>
               </div>
             ) : (
@@ -4835,7 +5370,11 @@ const App: React.FC = () => {
                     bet={bet} 
                     drawnNumbers={activeRefNumbers}
                     drawnTrevos={activeRefTrevos}
-                    onDelete={handleDeleteBet} 
+                    extraHistoricalDraws={extraHistoricalDrawsForQuadra}
+                    latestOfficialDraw={latestOfficialDraw}
+                    historicalScoringConfig={logicOptions.historicalScoring}
+                    onDelete={handleDeleteBet}
+                    onToggleFavorite={handleToggleFavorite}
                     onAnalyze={handleAnalyzeBet} 
                     isAnalyzing={analyzingId === bet.id}
                     pastComparison={betPastComparisons.map.get(bet.id)}

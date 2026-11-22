@@ -66,8 +66,9 @@ service cloud.firestore {
         && (!('advancedMetrics' in data) || data.advancedMetrics is map)
         && (!('groundingUrls' in data) || (data.groundingUrls is list && data.groundingUrls.size() <= 20))
         && (!('analysis' in data) || data.analysis is map)
+        && (!('isFavorite' in data) || data.isFavorite is bool)
         && data.keys().hasAll(['id', 'userId', 'numbers', 'createdAt', 'type', 'sum', 'sumStatus'])
-        && data.keys().hasOnly(['id', 'userId', 'numbers', 'trevos', 'lottery', 'createdAt', 'type', 'reasoning', 'sum', 'sumStatus', 'advancedMetrics', 'groundingUrls', 'analysis']);
+        && data.keys().hasOnly(['id', 'userId', 'numbers', 'trevos', 'lottery', 'createdAt', 'type', 'reasoning', 'sum', 'sumStatus', 'advancedMetrics', 'groundingUrls', 'analysis', 'isFavorite']);
     }
 
     // User Profile Collection

@@ -26,6 +26,15 @@ import {
   createExplicitRandomSeed,
   PortfolioStructuralMetrics
 } from './hybridCoverageStrategy';
+import { createHistoricalPredicate } from './historicalExclusion';
+import {
+  analyzePortfolioHistoricalReport,
+  DEFAULT_HISTORICAL_SCORING_CONFIG,
+  getMegaSenaHistoricalIndex,
+  getRecentWindowCounts,
+  PortfolioHistoricalAggregateSummary,
+  scoreCandidateHistoricalFast
+} from './historicalTernoQuadraEngine';
 
 export interface GameValidationDetails {
   sum: number;
@@ -567,11 +576,18 @@ export const generateGameWithRules = (
   validation: GameValidationDetails;
   advancedMetrics: AdvancedBetMetrics;
 } => {
+  const extraHist = referenceNumbers && referenceNumbers.length >= 6 ? [referenceNumbers] : undefined;
+  const exclusionMode = logic.historicalExclusionMode ?? 'off';
+  const useHistFilter = exclusionMode !== 'off';
+
   if (logic.calculationStrategy === 'hybrid_combinatorial') {
     const single = generateHybridSingleGame({
       betSize: quantity,
       maxNum: 60,
-      seed: logic.portfolioSeed
+      seed: logic.portfolioSeed,
+      historicalExclusionMode: exclusionMode,
+      extraHistoricalDraws: extraHist,
+      historicalScoring: logic.historicalScoring
     });
     const cleanHybridLogic: GeneratorLogic = {
       ...logic,
@@ -584,9 +600,13 @@ export const generateGameWithRules = (
     const validation = validateGameAgainstRules(single.numbers, cleanHybridLogic, referenceNumbers, analyticsOverride);
     const metrics = buildAdvancedBetMetrics(validation, 'hybrid_combinatorial');
     metrics.hybridSeed = single.seed;
+    const histDesc =
+      single.breakdown.historicalBreakdown?.enabled
+        ? ` • Hist. T/Q: ${single.breakdown.historicalBreakdown.historicalTotalScore >= 0 ? '+' : ''}${single.breakdown.historicalBreakdown.historicalTotalScore.toFixed(1)}`
+        : '';
     return {
       numbers: single.numbers,
-      reasoning: `Estratégia Híbrida (Seed ${single.seed}): soma ${validation.sum}, ${validation.evenCount}P/${validation.oddCount}I, dispersão espacial suave em quadrantes/faixas (Pontuação Híbrida: ${single.breakdown.totalScore.toFixed(1)}).`,
+      reasoning: `Estratégia Híbrida (Seed ${single.seed}): soma ${validation.sum}, ${validation.evenCount}P/${validation.oddCount}I, dispersão espacial suave em quadrantes/faixas (Pontuação Híbrida: ${single.breakdown.totalScore.toFixed(1)}${histDesc}).`,
       passedAllRules: true,
       validation,
       advancedMetrics: metrics
@@ -605,10 +625,28 @@ export const generateGameWithRules = (
       }
     : logic;
 
-  const maxAttempts = isCombinatorialMode ? 450 : 1200;
+  const maxAttempts = isCombinatorialMode ? (useHistFilter && quantity >= 7 ? 800 : 450) : 1200;
   let bestAttempt: number[] = [];
-  let bestScore = -1;
+  let bestScore = -1e9;
   let bestValidation: GameValidationDetails | null = null;
+  let bestPassedAttempt: number[] = [];
+  let bestPassedScore = -1e9;
+  let bestPassedValidation: GameValidationDetails | null = null;
+  let passedCandidatesSampled = 0;
+
+  const histFilter = createHistoricalPredicate('megasena', exclusionMode, extraHist);
+  const resolvedHistScoring = {
+    ...DEFAULT_HISTORICAL_SCORING_CONFIG,
+    ...(effectiveLogic.historicalScoring || {})
+  };
+  const useHistScoring =
+    Boolean(effectiveLogic.historicalScoring) &&
+    (resolvedHistScoring.enableTernoAnalysis || resolvedHistScoring.enableQuadraAnalysis);
+  const histTqIndex = useHistScoring ? getMegaSenaHistoricalIndex(undefined, extraHist) : undefined;
+  const histTqRecent =
+    useHistScoring && histTqIndex && resolvedHistScoring.enableRecentAnalysis
+      ? getRecentWindowCounts(histTqIndex, resolvedHistScoring.recentWindowSize)
+      : undefined;
 
   const analytics = analyticsOverride || CACHED_ADVANCED_ANALYTICS;
   const topDuques = analytics.topDuques;
@@ -706,50 +744,106 @@ export const generateGameWithRules = (
     const testNumbers = Array.from(candidates).sort((a, b) => a - b);
     if (testNumbers.length < quantity) continue;
 
+    if (useHistFilter) {
+      const tier = attempt < maxAttempts - 220 ? 0 : attempt < maxAttempts - 80 ? 1 : 2;
+      if (tier === 0 && histFilter.isExcluded(testNumbers, 0)) continue;
+      if (tier > 0 && bestAttempt.length === 0 && histFilter.isExcluded(testNumbers, tier)) continue;
+      if (tier > 0 && bestAttempt.length > 0 && histFilter.isExcluded(testNumbers, 0)) continue;
+    }
+
     const validation = validateGameAgainstRules(testNumbers, effectiveLogic, referenceNumbers, analyticsOverride);
+    const histBonus =
+      useHistScoring && histTqIndex
+        ? scoreCandidateHistoricalFast(testNumbers, histTqIndex, resolvedHistScoring, histTqRecent).historicalTotalScore * 1.4
+        : 0;
 
     if (validation.allActiveRulesPassed) {
-      const highlights: string[] = [];
-      if (validation.matchedDuqueName) highlights.push(`Duque ${validation.matchedDuqueName}`);
-      if (effectiveLogic.sum160to240) highlights.push(`soma ${validation.sum} (Zona de Ouro)`);
-      if (effectiveLogic.balanceEvenOdd) highlights.push(`${validation.evenCount}P/${validation.oddCount}I`);
-      if (effectiveLogic.frameAndCenterBalance) highlights.push(`${validation.frameCount} Moldura / ${validation.centerCount} Centro`);
-      if (validation.primesCount > 0) highlights.push(`${validation.primesCount} Primos`);
-      if (validation.fibonacciCount > 0) highlights.push(`${validation.fibonacciCount} Fibonacci`);
-      if (validation.multiplesOfThreeCount > 0) highlights.push(`${validation.multiplesOfThreeCount} Múltiplos de 3`);
-      if (validation.paretoCount > 0 && effectiveLogic.paretoTopSelection) highlights.push(`${validation.paretoCount} no Top Pareto`);
-      if (validation.cycleMissingCount > 0 && effectiveLogic.includeCycleDezenas) highlights.push(`${validation.cycleMissingCount} do Ciclo Atual`);
-      if (effectiveLogic.preferHistoricalHotNumbers) highlights.push(`${validation.historicalHotCount} no Top 20 Geral`);
-      if (effectiveLogic.spreadDistribution) highlights.push(`4 quadrantes`);
-      if (effectiveLogic.repeat1to2 && validation.repeatedCount > 0) highlights.push(`${validation.repeatedCount} repetida(s)`);
-      if (effectiveLogic.useTernoStatsBoost && (validation.ternoAlignmentCount || 0) > 0) {
-        highlights.push(`${validation.ternoAlignmentCount} dezenas do Reforço Terno+`);
+      const passedScore = validation.advancedScore + histBonus;
+      if (!useHistScoring) {
+        const highlights: string[] = [];
+        if (validation.matchedDuqueName) highlights.push(`Duque ${validation.matchedDuqueName}`);
+        if (effectiveLogic.sum160to240) highlights.push(`soma ${validation.sum} (Zona de Ouro)`);
+        if (effectiveLogic.balanceEvenOdd) highlights.push(`${validation.evenCount}P/${validation.oddCount}I`);
+        if (effectiveLogic.frameAndCenterBalance) highlights.push(`${validation.frameCount} Moldura / ${validation.centerCount} Centro`);
+        if (validation.primesCount > 0) highlights.push(`${validation.primesCount} Primos`);
+        if (validation.fibonacciCount > 0) highlights.push(`${validation.fibonacciCount} Fibonacci`);
+        if (validation.multiplesOfThreeCount > 0) highlights.push(`${validation.multiplesOfThreeCount} Múltiplos de 3`);
+        if (validation.paretoCount > 0 && effectiveLogic.paretoTopSelection) highlights.push(`${validation.paretoCount} no Top Pareto`);
+        if (validation.cycleMissingCount > 0 && effectiveLogic.includeCycleDezenas) highlights.push(`${validation.cycleMissingCount} do Ciclo Atual`);
+        if (effectiveLogic.preferHistoricalHotNumbers) highlights.push(`${validation.historicalHotCount} no Top 20 Geral`);
+        if (effectiveLogic.spreadDistribution) highlights.push(`4 quadrantes`);
+        if (effectiveLogic.repeat1to2 && validation.repeatedCount > 0) highlights.push(`${validation.repeatedCount} repetida(s)`);
+        if (effectiveLogic.useTernoStatsBoost && (validation.ternoAlignmentCount || 0) > 0) {
+          highlights.push(`${validation.ternoAlignmentCount} dezenas do Reforço Terno+`);
+        }
+
+        const modePrefix = isCombinatorialMode
+          ? 'Gerado via Cobertura Combinatória Estrutural (sem viés de dezena)'
+          : 'Gerado via Análise Avançada (todos os concursos)';
+        const reason = `${modePrefix}: ${highlights.join(' • ')} (Conformidade: ${validation.advancedScore}%).`;
+
+        return {
+          numbers: testNumbers,
+          reasoning: reason,
+          passedAllRules: true,
+          validation,
+          advancedMetrics: buildAdvancedBetMetrics(validation, logic.calculationStrategy || 'balanced')
+        };
       }
 
-      const modePrefix = isCombinatorialMode
-        ? 'Gerado via Cobertura Combinatória Estrutural (sem viés de dezena)'
-        : 'Gerado via Análise Avançada (3.071 concursos)';
-      const reason = `${modePrefix}: ${highlights.join(' • ')} (Conformidade: ${validation.advancedScore}%).`;
-
-      return {
-        numbers: testNumbers,
-        reasoning: reason,
-        passedAllRules: true,
-        validation,
-        advancedMetrics: buildAdvancedBetMetrics(validation, logic.calculationStrategy || 'balanced')
-      };
+      if (passedScore > bestPassedScore) {
+        bestPassedScore = passedScore;
+        bestPassedAttempt = testNumbers;
+        bestPassedValidation = validation;
+      }
+      passedCandidatesSampled++;
+      if (passedCandidatesSampled >= 10) {
+        break;
+      }
+      continue;
     }
 
     const ternoBonus = (effectiveLogic.useTernoStatsBoost && effectiveLogic.ternoBoostProfile?.lottery === 'megasena')
       ? ((validation.ternoAlignmentCount || 0) * 15 +
          (validation.sum >= effectiveLogic.ternoBoostProfile.targetSumMin && validation.sum <= effectiveLogic.ternoBoostProfile.targetSumMax ? 15 : 0))
       : 0;
-    const compositeScore = validation.passedRulesCount * 100 + validation.advancedScore + ternoBonus;
+    const compositeScore = validation.passedRulesCount * 100 + validation.advancedScore + ternoBonus + histBonus;
     if (compositeScore > bestScore) {
       bestScore = compositeScore;
       bestAttempt = testNumbers;
       bestValidation = validation;
     }
+  }
+
+  if (bestPassedAttempt.length === quantity && bestPassedValidation) {
+    const validation = bestPassedValidation;
+    const highlights: string[] = [];
+    if (validation.matchedDuqueName) highlights.push(`Duque ${validation.matchedDuqueName}`);
+    if (effectiveLogic.sum160to240) highlights.push(`soma ${validation.sum} (Zona de Ouro)`);
+    if (effectiveLogic.balanceEvenOdd) highlights.push(`${validation.evenCount}P/${validation.oddCount}I`);
+    if (effectiveLogic.frameAndCenterBalance) highlights.push(`${validation.frameCount} Moldura / ${validation.centerCount} Centro`);
+    if (validation.primesCount > 0) highlights.push(`${validation.primesCount} Primos`);
+    if (validation.fibonacciCount > 0) highlights.push(`${validation.fibonacciCount} Fibonacci`);
+    if (validation.multiplesOfThreeCount > 0) highlights.push(`${validation.multiplesOfThreeCount} Múltiplos de 3`);
+    if (validation.paretoCount > 0 && effectiveLogic.paretoTopSelection) highlights.push(`${validation.paretoCount} no Top Pareto`);
+    if (validation.cycleMissingCount > 0 && effectiveLogic.includeCycleDezenas) highlights.push(`${validation.cycleMissingCount} do Ciclo Atual`);
+    if (effectiveLogic.preferHistoricalHotNumbers) highlights.push(`${validation.historicalHotCount} no Top 20 Geral`);
+    if (effectiveLogic.spreadDistribution) highlights.push(`4 quadrantes`);
+    if (effectiveLogic.repeat1to2 && validation.repeatedCount > 0) highlights.push(`${validation.repeatedCount} repetida(s)`);
+    if (effectiveLogic.useTernoStatsBoost && (validation.ternoAlignmentCount || 0) > 0) {
+      highlights.push(`${validation.ternoAlignmentCount} dezenas do Reforço Terno+`);
+    }
+    const modePrefix = isCombinatorialMode
+      ? 'Gerado via Cobertura Combinatória Estrutural (sem viés de dezena)'
+      : 'Gerado via Análise Avançada + Diversificação Ternos/Quadras';
+    const reason = `${modePrefix}: ${highlights.join(' • ')} (Conformidade: ${validation.advancedScore}%).`;
+    return {
+      numbers: bestPassedAttempt,
+      reasoning: reason,
+      passedAllRules: true,
+      validation,
+      advancedMetrics: buildAdvancedBetMetrics(validation, logic.calculationStrategy || 'balanced')
+    };
   }
 
   const finalNumbers = bestAttempt.length === quantity ? bestAttempt : generateBasicBalancedNumbers(quantity);
@@ -796,9 +890,13 @@ export const generatePortfolioWithRules = (
   coverage: PortfolioCoverageMetrics;
   seedUsed?: number;
   structuralMetrics?: PortfolioStructuralMetrics;
+  historicalReport?: PortfolioHistoricalAggregateSummary;
 } => {
   const safePortfolioSize = Math.max(1, Math.min(300, portfolioSize));
   const analytics = analyticsOverride || CACHED_ADVANCED_ANALYTICS;
+
+  const extraHist = referenceNumbers && referenceNumbers.length >= 6 ? [referenceNumbers] : undefined;
+  const exclusionMode = logic.historicalExclusionMode ?? 'off';
 
   if (logic.calculationStrategy === 'hybrid_combinatorial') {
     const requestedSubPool = logic.portfolioSubPoolSize ?? 60;
@@ -813,7 +911,10 @@ export const generatePortfolioWithRules = (
       seed: resolvedSeed,
       candidatesPerTicket: 320,
       enablePostOptimization: Boolean(logic.hybridPostOptimization),
-      subPoolNumbers
+      subPoolNumbers,
+      historicalExclusionMode: exclusionMode,
+      extraHistoricalDraws: extraHist,
+      historicalScoring: logic.historicalScoring
     });
 
     const cleanLogic: GeneratorLogic = {
@@ -842,7 +943,8 @@ export const generatePortfolioWithRules = (
       games,
       coverage: hybridResult.coverage,
       seedUsed: hybridResult.seed,
-      structuralMetrics: hybridResult.structuralMetrics
+      structuralMetrics: hybridResult.structuralMetrics,
+      historicalReport: hybridResult.historicalReport
     };
   }
 
@@ -855,7 +957,10 @@ export const generatePortfolioWithRules = (
       betSize: quantity,
       maxNum: 60,
       useStructuralPlausibility: logic.strictPlausibilityFilter !== false,
-      subPoolNumbers
+      subPoolNumbers,
+      historicalExclusionMode: exclusionMode,
+      extraHistoricalDraws: extraHist,
+      historicalScoring: logic.historicalScoring
     });
     const coverage = analyzePortfolioCoverage(rawGames, 60);
     const cleanLogic: GeneratorLogic = {
@@ -880,7 +985,12 @@ export const generatePortfolioWithRules = (
         advancedMetrics: buildAdvancedBetMetrics(validation, 'combinatorial_cover')
       };
     });
-    return { games, coverage };
+    const historicalReport = analyzePortfolioHistoricalReport(
+      rawGames,
+      getMegaSenaHistoricalIndex(undefined, extraHist),
+      logic.historicalScoring
+    );
+    return { games, coverage, historicalReport };
   }
 
   // Upgrade 1 & 2 para estratégias clássicas (Etapa 2 mostrou teto ótimo = 8 para M=78 com Cotas Suaves 25%):
@@ -973,5 +1083,10 @@ export const generatePortfolioWithRules = (
   }
 
   const coverage = analyzePortfolioCoverage(games.map(g => g.numbers), 60);
-  return { games, coverage };
+  const historicalReport = analyzePortfolioHistoricalReport(
+    games.map(g => g.numbers),
+    getMegaSenaHistoricalIndex(undefined, extraHist),
+    logic.historicalScoring
+  );
+  return { games, coverage, historicalReport };
 };

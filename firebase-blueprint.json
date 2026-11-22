@@ -87,6 +87,10 @@
         "advancedMetrics": {
           "type": "object",
           "description": "Detailed multi-objective mathematical and statistical metrics"
+        },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Whether the user marked this bet as a favorite"
         }
       },
       "required": ["id", "userId", "numbers", "createdAt", "type", "sum", "sumStatus"]

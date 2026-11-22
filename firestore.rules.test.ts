@@ -105,5 +105,13 @@ export const dirtyDozenTests: TestPayloadAssertion[] = [
     path: 'users/anon/bets/bet_123',
     operation: 'create',
     data: { id: 'bet_123', userId: 'anon', numbers: [1,2,3,4,5,6], createdAt: 123456, type: 'manual', sum: 21, sumStatus: 'low' }
+  },
+  {
+    name: '13. Invalid isFavorite Type Poisoning',
+    expectedStatus: 'PERMISSION_DENIED',
+    authUid: 'userA',
+    path: 'users/userA/bets/bet_123',
+    operation: 'update',
+    data: { id: 'bet_123', userId: 'userA', numbers: [1,2,3,4,5,6], createdAt: 123456, type: 'manual', sum: 21, sumStatus: 'low', isFavorite: 'yes' }
   }
 ];

@@ -15,8 +15,15 @@ import {
   BarChart3,
   History,
   TrendingUp,
-  Link2
+  Link2,
+  Grid3X3,
+  Info
 } from 'lucide-react';
+import type { RecentHistoryWindowSize } from '../types';
+import {
+  getHistoricalUniverseSummary,
+  getMegaSenaHistoricalIndex
+} from '../utils/historicalTernoQuadraEngine';
 import { 
   buildDrawsListWithLatest,
   PRIME_NUMBERS,
@@ -103,8 +110,16 @@ export const AdvancedAnalyticsView: React.FC<AdvancedAnalyticsViewProps> = ({
 
   // Sub-abas de navegação temática
   const [subTab, setSubTab] = useState<
-    'table' | 'companions' | 'frequency_chart' | 'sum_chart' | 'recent_contests' | 'behavior_cycle' | 'par_impar_repeat' | 'primes_fibo_mult3' | 'board_geometry' | 'duques_pareto' | 'positions_binary'
+    'table' | 'ternos_quadras' | 'companions' | 'frequency_chart' | 'sum_chart' | 'recent_contests' | 'behavior_cycle' | 'par_impar_repeat' | 'primes_fibo_mult3' | 'board_geometry' | 'duques_pareto' | 'positions_binary'
   >('table');
+
+  const [tqRecentWindow, setTqRecentWindow] = useState<RecentHistoryWindowSize>(62);
+
+  const universeSummary = useMemo(() => {
+    if (isLotofacil || isMaisMilionaria) return null;
+    const idx = getMegaSenaHistoricalIndex(deferredLatestDraw);
+    return getHistoricalUniverseSummary(idx, tqRecentWindow);
+  }, [deferredLatestDraw, isLotofacil, isMaisMilionaria, tqRecentWindow]);
 
   const [companionNumberInput, setCompanionNumberInput] = useState('');
 
@@ -359,6 +374,7 @@ export const AdvancedAnalyticsView: React.FC<AdvancedAnalyticsViewProps> = ({
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
         {[
           { id: 'table', label: `Tabela Geral (${maxNum} Números)`, icon: Table },
+          ...(!isLotofacil && !isMaisMilionaria ? [{ id: 'ternos_quadras', label: 'Ternos & Quadras (Universo)', icon: Grid3X3 }] : []),
           { id: 'companions', label: 'Top 20 Acompanhantes', icon: Link2 },
           { id: 'frequency_chart', label: 'Gráfico de Frequência', icon: BarChart3 },
           { id: 'sum_chart', label: 'Gráfico das Somas', icon: TrendingUp },
@@ -532,6 +548,261 @@ export const AdvancedAnalyticsView: React.FC<AdvancedAnalyticsViewProps> = ({
             })}
           </div>
         </div>
+        </div>
+      )}
+
+      {/* 1A-0. MÓDULO: UNIVERSO HISTÓRICO DE TERNOS & QUADRAS (MEGA-SENA) */}
+      {subTab === 'ternos_quadras' && universeSummary && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-sm space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-base sm:text-lg font-black text-slate-950 flex items-center gap-2">
+                  <Grid3X3 size={19} className="text-emerald-600" />
+                  <span>Análise do Universo Combinatório: Ternos C(60,3) &amp; Quadras C(60,4)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Base auditada de <strong>{universeSummary.totalDrawsAnalyzed.toLocaleString('pt-BR')} concursos oficiais</strong> (#{universeSummary.firstContest} em {universeSummary.firstDate} até #{universeSummary.latestContest} em {universeSummary.latestDate}) • Sem contagem duplicada intra-sorteio.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className={`px-2.5 py-1 rounded-xl text-[11px] font-black border ${
+                  universeSummary.dataIntegrity.isIntegrityValid
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                }`}>
+                  {universeSummary.dataIntegrity.isIntegrityValid
+                    ? `Integridade OK (0 duplicatas, ${universeSummary.dataIntegrity.gapsCount} lacunas)`
+                    : `Base com ${universeSummary.dataIntegrity.gapsCount} lacunas`}
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 bg-slate-50 px-2.5 py-1 rounded-xl border border-slate-200">
+                  <span>Janela recente:</span>
+                  <select
+                    value={tqRecentWindow}
+                    onChange={e => setTqRecentWindow(Number(e.target.value) as RecentHistoryWindowSize)}
+                    className="bg-transparent font-black text-emerald-800 outline-none cursor-pointer"
+                  >
+                    {[10, 20, 30, 62, 100].map(w => (
+                      <option key={w} value={w}>{w} concursos</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-sky-50/80 border border-sky-200 text-xs text-sky-950 flex items-start gap-2.5">
+              <Info size={16} className="text-sky-700 shrink-0 mt-0.5" />
+              <p className="leading-relaxed">
+                <strong>Caráter estritamente descritivo:</strong> a frequência histórica de ternos e quadras não altera a probabilidade matemática de sorteios futuros da Mega-Sena. Os dados abaixo servem para diversificação combinatória e transparência estatística.
+              </p>
+            </div>
+
+            {/* Cards Resumo do Universo */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {/* TERNOS */}
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/30 p-4 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-800 block">
+                      Trincas Possíveis • C(60,3)
+                    </span>
+                    <h4 className="text-lg font-black text-slate-900">
+                      {universeSummary.ternos.totalPossible.toLocaleString('pt-BR')} Ternos
+                    </h4>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-xl bg-white border border-emerald-200 text-[11px] font-black text-emerald-900">
+                    Recente ({universeSummary.recentWindowActualDraws}c): {universeSummary.ternos.recentActiveDistinctCount?.toLocaleString('pt-BR')} distintos
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                  <div className="bg-white rounded-xl p-2.5 border border-slate-200">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase block">Já Sorteadas</span>
+                    <strong className="text-sm font-black text-slate-900 tabular-nums">
+                      {universeSummary.ternos.drawnAtLeastOnce.toLocaleString('pt-BR')}
+                    </strong>
+                    <span className="text-[10px] text-slate-500 block">
+                      {((universeSummary.ternos.drawnAtLeastOnce / universeSummary.ternos.totalPossible) * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="bg-emerald-100/70 rounded-xl p-2.5 border border-emerald-300">
+                    <span className="text-[10px] font-bold text-emerald-900 uppercase block">Nunca Sorteadas</span>
+                    <strong className="text-sm font-black text-emerald-950 tabular-nums">
+                      {universeSummary.ternos.neverDrawn.toLocaleString('pt-BR')}
+                    </strong>
+                    <span className="text-[10px] text-emerald-800 block">
+                      {((universeSummary.ternos.neverDrawn / universeSummary.ternos.totalPossible) * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="bg-white rounded-xl p-2.5 border border-amber-200">
+                    <span className="text-[10px] font-bold text-amber-800 uppercase block">1 Vez</span>
+                    <strong className="text-sm font-black text-amber-950 tabular-nums">
+                      {universeSummary.ternos.onceDrawn.toLocaleString('pt-BR')}
+                    </strong>
+                    <span className="text-[10px] text-amber-700 block">
+                      {((universeSummary.ternos.onceDrawn / universeSummary.ternos.totalPossible) * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="bg-rose-50 rounded-xl p-2.5 border border-rose-200">
+                    <span className="text-[10px] font-bold text-rose-800 uppercase block">Reincidentes (2+x)</span>
+                    <strong className="text-sm font-black text-rose-950 tabular-nums">
+                      {universeSummary.ternos.reincident.toLocaleString('pt-BR')}
+                    </strong>
+                    <span className="text-[10px] text-rose-700 block">
+                      Máx: {universeSummary.ternos.maxOccurrences}x
+                    </span>
+                  </div>
+                </div>
+
+                {/* Distribuição 6 faixas */}
+                <div className="bg-white rounded-xl p-3 border border-slate-200 space-y-2">
+                  <span className="text-[10px] font-black uppercase text-slate-600 block">
+                    Classificação de Ocorrências (Ternos)
+                  </span>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center text-[10px]">
+                    {[
+                      { label: '0x (Inéd.)', val: universeSummary.ternos.buckets.never },
+                      { label: '1x', val: universeSummary.ternos.buckets.once },
+                      { label: '2x', val: universeSummary.ternos.buckets.twice },
+                      { label: '3x', val: universeSummary.ternos.buckets.three },
+                      { label: '4x', val: universeSummary.ternos.buckets.four },
+                      { label: '5+x', val: universeSummary.ternos.buckets.fivePlus }
+                    ].map(b => (
+                      <div key={b.label} className="bg-slate-50 rounded-lg p-1.5 border border-slate-200">
+                        <span className="font-bold text-slate-500 block">{b.label}</span>
+                        <strong className="font-mono font-black text-slate-900">{b.val.toLocaleString('pt-BR')}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Top Ternos Mais Frequentes */}
+                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-900 text-white text-[11px] font-black flex justify-between">
+                    <span>Top Ternos Mais Recorrentes</span>
+                    <span className="font-normal text-slate-300">Ocorr. • 1ª / Última • Intervalo</span>
+                  </div>
+                  <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                    {universeSummary.topTernos.map(t => (
+                      <div key={t.numbers.join('-')} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono font-black text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                          {t.numbers.map(n => n.toString().padStart(2, '0')).join('-')}
+                        </span>
+                        <div className="text-right">
+                          <span className="font-black text-emerald-800">{t.occurrences}x</span>
+                          <span className="text-slate-500 ml-1.5">
+                            (#{t.firstOccurrenceContest} {t.firstOccurrenceDate} → #{t.lastOccurrenceContest} {t.lastOccurrenceDate} • Δ {t.intervalSinceLastOccurrence}c)
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* QUADRAS */}
+              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/30 p-4 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-indigo-800 block">
+                      Quadras Possíveis • C(60,4)
+                    </span>
+                    <h4 className="text-lg font-black text-slate-900">
+                      {universeSummary.quadras.totalPossible.toLocaleString('pt-BR')} Quadras
+                    </h4>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-xl bg-white border border-indigo-200 text-[11px] font-black text-indigo-900">
+                    Recente ({universeSummary.recentWindowActualDraws}c): {universeSummary.quadras.recentActiveDistinctCount?.toLocaleString('pt-BR')} distintas
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                  <div className="bg-white rounded-xl p-2.5 border border-slate-200">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase block">Já Sorteadas</span>
+                    <strong className="text-sm font-black text-slate-900 tabular-nums">
+                      {universeSummary.quadras.drawnAtLeastOnce.toLocaleString('pt-BR')}
+                    </strong>
+                    <span className="text-[10px] text-slate-500 block">
+                      {((universeSummary.quadras.drawnAtLeastOnce / universeSummary.quadras.totalPossible) * 100).toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="bg-emerald-100/70 rounded-xl p-2.5 border border-emerald-300">
+                    <span className="text-[10px] font-bold text-emerald-900 uppercase block">Nunca Sorteadas</span>
+                    <strong className="text-sm font-black text-emerald-950 tabular-nums">
+                      {universeSummary.quadras.neverDrawn.toLocaleString('pt-BR')}
+                    </strong>
+                    <span className="text-[10px] text-emerald-800 block">
+                      {((universeSummary.quadras.neverDrawn / universeSummary.quadras.totalPossible) * 100).toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="bg-white rounded-xl p-2.5 border border-amber-200">
+                    <span className="text-[10px] font-bold text-amber-800 uppercase block">1 Vez</span>
+                    <strong className="text-sm font-black text-amber-950 tabular-nums">
+                      {universeSummary.quadras.onceDrawn.toLocaleString('pt-BR')}
+                    </strong>
+                    <span className="text-[10px] text-amber-700 block">
+                      {((universeSummary.quadras.onceDrawn / universeSummary.quadras.totalPossible) * 100).toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="bg-rose-50 rounded-xl p-2.5 border border-rose-200">
+                    <span className="text-[10px] font-bold text-rose-800 uppercase block">Reincidentes (2+x)</span>
+                    <strong className="text-sm font-black text-rose-950 tabular-nums">
+                      {universeSummary.quadras.reincident.toLocaleString('pt-BR')}
+                    </strong>
+                    <span className="text-[10px] text-rose-700 block">
+                      Máx: {universeSummary.quadras.maxOccurrences}x
+                    </span>
+                  </div>
+                </div>
+
+                {/* Distribuição 6 faixas */}
+                <div className="bg-white rounded-xl p-3 border border-slate-200 space-y-2">
+                  <span className="text-[10px] font-black uppercase text-slate-600 block">
+                    Classificação de Ocorrências (Quadras)
+                  </span>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-center text-[10px]">
+                    {[
+                      { label: '0x (Inéd.)', val: universeSummary.quadras.buckets.never },
+                      { label: '1x', val: universeSummary.quadras.buckets.once },
+                      { label: '2x', val: universeSummary.quadras.buckets.twice },
+                      { label: '3x', val: universeSummary.quadras.buckets.three },
+                      { label: '4x', val: universeSummary.quadras.buckets.four },
+                      { label: '5+x', val: universeSummary.quadras.buckets.fivePlus }
+                    ].map(b => (
+                      <div key={b.label} className="bg-slate-50 rounded-lg p-1.5 border border-slate-200">
+                        <span className="font-bold text-slate-500 block">{b.label}</span>
+                        <strong className="font-mono font-black text-slate-900">{b.val.toLocaleString('pt-BR')}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Top Quadras Mais Frequentes */}
+                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                  <div className="px-3 py-2 bg-slate-900 text-white text-[11px] font-black flex justify-between">
+                    <span>Top Quadras Mais Recorrentes</span>
+                    <span className="font-normal text-slate-300">Ocorr. • 1ª / Última • Intervalo</span>
+                  </div>
+                  <div className="divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                    {universeSummary.topQuadras.map(q => (
+                      <div key={q.numbers.join('-')} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono font-black text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                          {q.numbers.map(n => n.toString().padStart(2, '0')).join('-')}
+                        </span>
+                        <div className="text-right">
+                          <span className="font-black text-rose-700">{q.occurrences}x</span>
+                          <span className="text-slate-500 ml-1.5">
+                            (#{q.firstOccurrenceContest} {q.firstOccurrenceDate} → #{q.lastOccurrenceContest} {q.lastOccurrenceDate} • Δ {q.intervalSinceLastOccurrence}c)
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

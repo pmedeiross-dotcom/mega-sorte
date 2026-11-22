@@ -5,6 +5,7 @@
  */
 
 import { GeneratorLogic, CalculationStrategy } from '../types';
+import { createHistoricalPredicate } from './historicalExclusion';
 import { 
   MAIS_MILIONARIA_FREQUENCY_DATA, 
   TOP_10_MAIS_MILIONARIA, 
@@ -144,6 +145,14 @@ export function generateMaisMilionariaWithRules(
     [21, 41], [40, 50], [21, 22], [4, 38], [28, 46], [17, 50], [24, 35]
   ];
 
+  const exclusionMode = logicOptions?.historicalExclusionMode ?? 'off';
+  const useHistFilter = exclusionMode !== 'off';
+  const histFilter = createHistoricalPredicate(
+    'maismilionaria',
+    exclusionMode,
+    referenceDrawNumbers.length >= 6 ? [referenceDrawNumbers] : undefined
+  );
+
   // Executa amostragem dirigida
   for (let attempt = 0; attempt < 350; attempt++) {
     const current: number[] = [];
@@ -192,6 +201,12 @@ export function generateMaisMilionariaWithRules(
     }
 
     const sorted = [...current].sort((a, b) => a - b);
+    if (useHistFilter) {
+      if (attempt < 260 && histFilter.isExcluded(sorted, 0)) continue;
+      if (attempt >= 260 && bestGame.length === 0 && histFilter.isExcluded(sorted, 1)) continue;
+      if (attempt >= 260 && bestGame.length > 0 && histFilter.isExcluded(sorted, 0)) continue;
+    }
+
     const validation = validateMaisMilionariaBet(sorted, [1, 2], referenceDrawNumbers);
     const ternoHits = ternoFocusSet ? sorted.filter(n => ternoFocusSet.has(n)).length : 0;
     const ternoBonus = ternoProfile

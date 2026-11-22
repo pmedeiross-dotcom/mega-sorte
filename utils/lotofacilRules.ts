@@ -5,6 +5,7 @@
  */
 
 import { CalculationStrategy, AdvancedBetMetrics, GeneratorLogic } from '../types';
+import { createHistoricalPredicate } from './historicalExclusion';
 import {
   LOTOFACIL_FRAME,
   LOTOFACIL_CENTER,
@@ -271,6 +272,14 @@ export function generateLotofacilWithRules(
   let bestScore = -1;
   let bestValidation: LotofacilValidationDetails | null = null;
 
+  const exclusionMode = logicObj?.historicalExclusionMode ?? 'off';
+  const useHistFilter = exclusionMode !== 'off';
+  const histFilter = createHistoricalPredicate(
+    'lotofacil',
+    exclusionMode,
+    referenceDrawNumbers.length >= 15 ? [referenceDrawNumbers] : undefined
+  );
+
   // Simula múltiplas amostragens ponderadas buscando a melhor conformidade matemática
   for (let attempt = 0; attempt < 500; attempt++) {
     const selected = new Set<number>();
@@ -325,6 +334,11 @@ export function generateLotofacilWithRules(
     }
 
     const currentGame = Array.from(selected).sort((a, b) => a - b);
+    if (useHistFilter) {
+      if (attempt < 400 && histFilter.isExcluded(currentGame, 0)) continue;
+      if (attempt >= 400 && bestNumbers.length === 0 && histFilter.isExcluded(currentGame, 1)) continue;
+      if (attempt >= 400 && bestNumbers.length > 0 && histFilter.isExcluded(currentGame, 0)) continue;
+    }
     const validation = validateLotofacilBet(currentGame, referenceDrawNumbers);
     const ternoHits = ternoFocusSet ? currentGame.filter(n => ternoFocusSet.has(n)).length : 0;
     const ternoBonus = ternoProfile ? ternoHits * 3 : 0;

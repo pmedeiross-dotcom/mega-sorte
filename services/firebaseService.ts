@@ -97,6 +97,9 @@ export const saveBetToCloud = async (userId: string, bet: Bet): Promise<void> =>
     if (bet.analysis) {
       betPayload.analysis = bet.analysis;
     }
+    if (typeof bet.isFavorite === 'boolean') {
+      betPayload.isFavorite = bet.isFavorite;
+    }
 
     const cleanPayload = sanitizeForFirestore(betPayload);
     await setDoc(betDocRef, cleanPayload, { merge: true });
@@ -152,7 +155,8 @@ function normalizeCloudBet(docId: string, data: Record<string, any>): Bet {
     sum: typeof data.sum === 'number' && !isNaN(data.sum) ? data.sum : computedSum,
     sumStatus: data.sumStatus === 'low' || data.sumStatus === 'high' ? data.sumStatus : 'ideal',
     type: data.type === 'manual' || data.type === 'random' || data.type === 'ai' ? data.type : 'smart_rules',
-    isCloudSynced: true
+    isCloudSynced: true,
+    isFavorite: Boolean(data.isFavorite)
   };
 }
 

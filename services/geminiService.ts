@@ -4,6 +4,12 @@ import { AIRootResponse, AnalysisResult, AIBatchResponse, GeneratorLogic, Offici
 import { generateGameWithRules } from "../utils/lotteryRules";
 import { generateMaisMilionariaGameWithRules } from "../utils/maisMilionariaRules";
 import { generateLotofacilWithRules } from "../utils/lotofacilRules";
+import { isHistoricallyExcluded } from "../utils/historicalExclusion";
+import {
+  DEFAULT_HISTORICAL_SCORING_CONFIG,
+  getHistoricalUniverseSummary,
+  getMegaSenaHistoricalIndex
+} from "../utils/historicalTernoQuadraEngine";
 
 const getAIClient = () => {
   return new GoogleGenAI({ apiKey: process.env.API_KEY || '' });
@@ -67,6 +73,19 @@ const buildLogicContext = (logic?: GeneratorLogic): string => {
   return `\nREGRAS OBRIGATÓRIAS (Aplicar as seguintes lógicas selecionadas):\n${rules.join('\n')}\n`;
 };
 
+const buildMegaSenaTernoQuadraContext = (latestDraw?: OfficialDrawResult, logic?: GeneratorLogic): string => {
+  const cfg = { ...DEFAULT_HISTORICAL_SCORING_CONFIG, ...(logic?.historicalScoring || {}) };
+  if (!cfg.enableTernoAnalysis && !cfg.enableQuadraAnalysis) return "";
+  const idx = getMegaSenaHistoricalIndex(latestDraw);
+  const summary = getHistoricalUniverseSummary(idx, cfg.recentWindowSize);
+  return `
+CONTEXTO DESCRITIVO DE TERNOS E QUADRAS (${summary.totalDrawsAnalyzed} concursos, #${summary.firstContest} a #${summary.latestContest} em ${summary.latestDate}):
+- Ternos C(60,3)=34.220: ${summary.ternos.neverDrawn.toLocaleString('pt-BR')} inéditos, ${summary.ternos.onceDrawn.toLocaleString('pt-BR')} saíram 1x, ${summary.ternos.reincident.toLocaleString('pt-BR')} reincidentes (2+x).
+- Quadras C(60,4)=487.635: ${summary.quadras.neverDrawn.toLocaleString('pt-BR')} inéditas, ${summary.quadras.onceDrawn.toLocaleString('pt-BR')} saíram 1x, ${summary.quadras.reincident.toLocaleString('pt-BR')} reincidentes (2+x).
+- DIRETRIZ CIENTÍFICA OBRIGATÓRIA: Frequência histórica de ternos e quadras NÃO altera a probabilidade matemática de sorteios futuros e NÃO deve ser apresentada como previsão. Utilize esses indicadores apenas como referência descritiva de diversificação combinatória (preferindo variedade entre combinações inéditas e evitando concentrar excessivamente grupos já muito reincidentes).
+`;
+};
+
 export const generateLuckyNumbersWithAI = async (
   quantity: number = 6, 
   logic?: GeneratorLogic,
@@ -94,11 +113,12 @@ export const generateLuckyNumbersWithAI = async (
     : `Acesse e analise a totalidade de todos os resultados da ${isMais ? '+Milionária' : 'Mega Sena'} realizados até hoje pela Caixa Econômica Federal.
     ${drawContext}
     ${logicContext}
+    ${!isMais ? buildMegaSenaTernoQuadraContext(latestDraw, logic) : ''}
     Tarefa especial:
     1. Considere a distribuição histórica acumulada: as dezenas mais sorteadas, a média de soma e a Zona de Ouro.
     2. Integre sempre o último resultado oficial nas análises para gerar esta combinação futura.
     3. Gere ${targetQuantity} números únicos (1-${maxNumber}) respeitando as regras selecionadas.
-    4. No campo 'reasoning', explique detalhadamente a estratégia estatística.`;
+    4. No campo 'reasoning', explique detalhadamente a estratégia estatística sem afirmar que a frequência histórica prevê resultados futuros.`;
 
   const response = await ai.models.generateContent({
     model: 'gemini-3-flash-preview',
@@ -138,8 +158,14 @@ export const generateLuckyNumbersWithAI = async (
     const validNums: number[] = Array.from(new Set(rawNums)).slice(0, targetQuantity);
 
     if (validNums.length === targetQuantity) {
+      const sorted = validNums.sort((a: number, b: number) => a - b);
+      const exclusionMode = logic?.historicalExclusionMode ?? 'no_quadra_no_terno_recent';
+      const extraDraws = latestDraw?.numbers ? [latestDraw.numbers] : undefined;
+      if (isHistoricallyExcluded(sorted, lottery, exclusionMode, extraDraws)) {
+        throw new Error("Candidato da IA já pontuou no histórico oficial (ignorado pelo filtro anti-repetição)");
+      }
       return {
-        numbers: validNums.sort((a: number, b: number) => a - b),
+        numbers: sorted,
         reasoning: data.reasoning,
         groundingUrls
       };
@@ -215,8 +241,9 @@ export const generateBatchLuckyNumbersWithAI = async (
     : `Acesse e analise o histórico oficial completo de todos os resultados da ${isMais ? '+Milionária' : 'Mega Sena'} realizados pela Caixa.
     ${drawContext}
     ${logicContext}
+    ${!isMais ? buildMegaSenaTernoQuadraContext(latestDraw, logic) : ''}
     Instruções de Probabilidade e Estatística:
-    1. Baseie-se na distribuição histórica de todos os concursos.
+    1. Baseie-se na distribuição histórica de todos os concursos sem tratar frequência passada como previsão determinística.
     2. Gere 5 jogos distintos de ${targetQuantity} dezenas únicas cada (entre 1 e ${maxNumber}) aplicando as regras obrigatórias.
     3. Cada jogo deve ter um reasoning curto justificando sua inclusão.`;
 
@@ -254,18 +281,56 @@ export const generateBatchLuckyNumbersWithAI = async (
       return null;
     }).filter(Boolean) || [];
 
-    const games = data.games.map((g: any) => {
+    const exclusionMode = logic?.historicalExclusionMode ?? 'no_quadra_no_terno_recent';
+    const extraDraws = latestDraw?.numbers ? [latestDraw.numbers] : undefined;
+    const rawGames = data.games.map((g: any) => {
       const rawNums = Array.isArray(g.numbers) ? g.numbers.filter((n: number) => n >= 1 && n <= maxNumber) : [];
       const valid = Array.from(new Set(rawNums)).slice(0, targetQuantity);
       return {
         numbers: valid.sort((a: number, b: number) => a - b),
         reasoning: g.reasoning
       };
-    }).filter((g: any) => g.numbers.length === targetQuantity);
+    }).filter((g: any) =>
+      g.numbers.length === targetQuantity &&
+      !isHistoricallyExcluded(g.numbers, lottery, exclusionMode, extraDraws)
+    );
+
+    const effectiveLogic: GeneratorLogic = {
+      ...(logic || {
+        repeat1to2: false,
+        balanceEvenOdd: false,
+        sum160to240: false,
+        spreadDistribution: false,
+        concentrate20to50: false,
+        max2Consecutive: false,
+        max2IdenticalEndings: false
+      }),
+      historicalExclusionMode: exclusionMode
+    };
+
+    const games = [...rawGames];
+    const seenKeys = new Set(games.map((g: any) => g.numbers.join('-')));
+    let fillTries = 0;
+    while (games.length < 5 && fillTries < 20) {
+      fillTries++;
+      const fallback = isLoto
+        ? generateLotofacilWithRules(targetQuantity, effectiveLogic, latestDraw?.numbers)
+        : isMais
+        ? generateMaisMilionariaGameWithRules(targetQuantity, effectiveLogic, latestDraw?.numbers)
+        : generateGameWithRules(targetQuantity, effectiveLogic, latestDraw?.numbers);
+      const key = fallback.numbers.join('-');
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        games.push({
+          numbers: fallback.numbers,
+          reasoning: `${fallback.reasoning} (Substituição automática anti-repetição histórica).`
+        });
+      }
+    }
 
     if (games.length >= 3) {
       return {
-        games,
+        games: games.slice(0, 5),
         groundingUrls
       };
     }

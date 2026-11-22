@@ -329,6 +329,7 @@ describe('Estratégia Híbrida de Cobertura Combinatória', () => {
     });
 
     assert.equal(wf.contestsEvaluated, 12);
+    assert.ok(wf.totalAvailableInArchive >= 3087, 'Arquivo histórico deve conter todos os concursos disponíveis (>= 3087)');
     assert.equal(wf.historicalPrizesAvailable, false);
     assert.ok(wf.startContest < wf.endContest);
     for (let i = 1; i < wf.perContestTimeline.length; i++) {
@@ -338,6 +339,26 @@ describe('Estratégia Híbrida de Cobertura Combinatória', () => {
       );
     }
     assert.equal(wf.hybrid.totalCost, 12 * 20 * 5);
+
+    // Garante que sem maxContests o total padrão utiliza todos os concursos disponíveis (e não mais 62)
+    const ac = new AbortController();
+    let defaultTotal = 0;
+    await assert.rejects(
+      () =>
+        runChronologicalPortfolioBacktest({
+          ticketCount: 5,
+          betSize: 6,
+          baseSeed: 404040,
+          candidatesPerTicket: 20,
+          signal: ac.signal,
+          onProgress: (_done, total) => {
+            defaultTotal = total;
+            ac.abort();
+          }
+        }),
+      (err: unknown) => err instanceof DOMException && err.name === 'AbortError'
+    );
+    assert.ok(defaultTotal >= 3087, `Janela padrão do Walk-Forward deve ser >= 3087 (recebido: ${defaultTotal})`);
   });
 
   it('16. Regressão: catálogo e todas as estratégias existentes continuam operacionais', () => {

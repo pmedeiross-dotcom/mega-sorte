@@ -1,11 +1,17 @@
 
-import React, { useState } from 'react';
-import { Bet } from '../types';
+import React, { useState, useMemo } from 'react';
+import { Bet, HistoricalScoringConfig, OfficialDrawResult } from '../types';
 import NumberBall from './NumberBall';
-import { Trash2, Share2, Calendar, Activity, Calculator, FileDown, Copy, Check, Award, Cloud, History, ChevronDown, ChevronUp, Target } from 'lucide-react';
+import { Trash2, Share2, Calendar, Activity, Calculator, FileDown, Copy, Check, Award, Cloud, History, ChevronDown, ChevronUp, Target, Star, Grid3X3 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { getStrategyMeta } from '../utils/strategyCatalog';
 import { combinations } from '../utils/probabilityEngine';
+import { analyzeQuadraRecurrence } from '../utils/historicalExclusion';
+import {
+  analyzeGameTernosAndQuadras,
+  DEFAULT_HISTORICAL_SCORING_CONFIG,
+  getMegaSenaHistoricalIndex
+} from '../utils/historicalTernoQuadraEngine';
 
 export interface PastContestMatch {
   contest: number;
@@ -27,7 +33,11 @@ interface BetCardProps {
   bet: Bet;
   drawnNumbers?: number[];
   drawnTrevos?: number[];
+  extraHistoricalDraws?: number[][];
+  latestOfficialDraw?: OfficialDrawResult;
+  historicalScoringConfig?: Partial<HistoricalScoringConfig>;
   onDelete: (id: string) => void;
+  onToggleFavorite?: (id: string) => void;
   onAnalyze: (id: string) => Promise<void>;
   isAnalyzing: boolean;
   pastComparison?: PastComparisonSummary;
@@ -39,7 +49,11 @@ const BetCard: React.FC<BetCardProps> = ({
   bet,
   drawnNumbers,
   drawnTrevos,
+  extraHistoricalDraws,
+  latestOfficialDraw,
+  historicalScoringConfig,
   onDelete,
+  onToggleFavorite,
   onAnalyze,
   isAnalyzing,
   pastComparison,
@@ -48,8 +62,25 @@ const BetCard: React.FC<BetCardProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [showAllPastMatches, setShowAllPastMatches] = useState(false);
+  const [showRepeatedQuads, setShowRepeatedQuads] = useState(false);
+  const [detailTab, setDetailTab] = useState<'ternos' | 'quadras'>('quadras');
   const isMaisMilionaria = bet.lottery === 'maismilionaria';
   const isLotofacil = bet.lottery === 'lotofacil';
+  const isMegaSena = !isLotofacil && !isMaisMilionaria;
+
+  const megaJointReport = useMemo(() => {
+    if (!isMegaSena || bet.numbers.length < 4) return null;
+    const idx = getMegaSenaHistoricalIndex(latestOfficialDraw, extraHistoricalDraws);
+    return analyzeGameTernosAndQuadras(bet.numbers, idx, {
+      scoringConfig: { ...DEFAULT_HISTORICAL_SCORING_CONFIG, ...(historicalScoringConfig || {}) },
+      includeGroupDetails: showRepeatedQuads
+    });
+  }, [isMegaSena, bet.numbers, latestOfficialDraw, extraHistoricalDraws, historicalScoringConfig, showRepeatedQuads]);
+
+  const quadraStats = useMemo(() => {
+    if (!isMaisMilionaria || bet.numbers.length < 4) return null;
+    return analyzeQuadraRecurrence(bet.numbers, 'maismilionaria', extraHistoricalDraws);
+  }, [bet.numbers, isMaisMilionaria, extraHistoricalDraws]);
 
   // Contagem de acertos se houver sorteio selecionado
   const hitsCount = drawnNumbers && drawnNumbers.length > 0
@@ -140,6 +171,8 @@ const BetCard: React.FC<BetCardProps> = ({
     <div className={`bg-white rounded-2xl shadow-sm border p-4 sm:p-5 mb-4 hover:shadow-md transition-all flex flex-col h-full ${
       (isLotofacil && hitsCount >= 11) || (!isLotofacil && hitsCount >= 4)
         ? 'border-amber-400 ring-2 ring-amber-300/40 bg-gradient-to-b from-amber-50/40 to-white' 
+        : bet.isFavorite
+        ? 'border-amber-300 ring-1 ring-amber-200/70 bg-gradient-to-b from-amber-50/20 to-white'
         : isLotofacil 
         ? 'border-purple-200' 
         : 'border-emerald-100'
@@ -176,6 +209,25 @@ const BetCard: React.FC<BetCardProps> = ({
 
         {/* Ações */}
         <div className="flex items-center space-x-1">
+          {onToggleFavorite && (
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(bet.id)}
+              aria-pressed={Boolean(bet.isFavorite)}
+              aria-label={bet.isFavorite ? 'Remover dos favoritos' : 'Favoritar aposta'}
+              title={bet.isFavorite ? 'Remover dos favoritos' : 'Favoritar aposta'}
+              className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+                bet.isFavorite
+                  ? 'text-amber-500 bg-amber-50 hover:bg-amber-100 ring-1 ring-amber-200'
+                  : 'text-gray-400 hover:text-amber-500 hover:bg-amber-50/70'
+              }`}
+            >
+              <Star
+                size={16}
+                className={bet.isFavorite ? 'fill-amber-400 text-amber-500' : ''}
+              />
+            </button>
+          )}
           <button 
             type="button" 
             onClick={handleCopy} 
@@ -451,6 +503,270 @@ const BetCard: React.FC<BetCardProps> = ({
           <p className="text-[11px] text-gray-600 bg-gray-50/70 p-2.5 rounded-xl border border-gray-100 leading-relaxed mb-3">
             {bet.reasoning}
           </p>
+        )}
+
+        {/* Relatório Histórico Conjunto: Ternos C(n,3) & Quadras C(n,4) (Mega-Sena) */}
+        {megaJointReport && (
+          <div className={`mb-3 rounded-xl border p-2.5 sm:p-3 space-y-2.5 ${
+            megaJointReport.quadras.unseen === megaJointReport.quadras.total
+              ? 'bg-emerald-50/50 border-emerald-200/90'
+              : megaJointReport.quadras.reincident > 0
+              ? 'bg-rose-50/40 border-rose-200/90'
+              : 'bg-amber-50/40 border-amber-200/90'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <Grid3X3 size={13} className="text-emerald-700" />
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-800">
+                  Histórico: Ternos &amp; Quadras
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  ({megaJointReport.totalDrawsAnalyzed.toLocaleString('pt-BR')} conc.)
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {megaJointReport.scoreBreakdown.enabled && (
+                  <span className="px-1.5 py-0.5 rounded-md text-[9px] font-mono font-bold bg-cyan-50 text-cyan-900 border border-cyan-200">
+                    Score T/Q: {megaJointReport.scoreBreakdown.historicalTotalScore >= 0 ? '+' : ''}
+                    {megaJointReport.scoreBreakdown.historicalTotalScore.toFixed(1)}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowRepeatedQuads(prev => !prev)}
+                  className="text-[10px] font-bold text-slate-700 hover:text-slate-950 flex items-center gap-0.5 cursor-pointer bg-white/80 px-2 py-0.5 rounded-md border border-slate-200"
+                >
+                  <span>{showRepeatedQuads ? 'Ocultar grupos' : 'Detalhar grupos'}</span>
+                  {showRepeatedQuads ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                </button>
+              </div>
+            </div>
+
+            {/* Bloco Duplo: Ternos C(n,3) + Quadras C(n,4) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
+              {/* Ternos */}
+              <div className="bg-white/90 rounded-lg p-2 border border-slate-200 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-slate-800">Ternos ({megaJointReport.ternos.total})</span>
+                  <span className="font-mono text-[9px] text-slate-500">
+                    Média: {megaJointReport.ternos.avgHistoricalFrequency.toFixed(2)}x • Rec({megaJointReport.recentWindowSize}c): {megaJointReport.ternos.recentHitsCount}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1 text-center">
+                  <div className="bg-emerald-50 rounded p-1 border border-emerald-200 text-emerald-900">
+                    <span className="text-[8px] font-bold uppercase block">Inéd.</span>
+                    <strong className="text-xs font-black tabular-nums">{megaJointReport.ternos.unseen}</strong>
+                  </div>
+                  <div className="bg-amber-50 rounded p-1 border border-amber-200 text-amber-900">
+                    <span className="text-[8px] font-bold uppercase block">1x</span>
+                    <strong className="text-xs font-black tabular-nums">{megaJointReport.ternos.once}</strong>
+                  </div>
+                  <div className="bg-rose-50 rounded p-1 border border-rose-200 text-rose-900">
+                    <span className="text-[8px] font-bold uppercase block">2+x</span>
+                    <strong className="text-xs font-black tabular-nums">{megaJointReport.ternos.reincident}</strong>
+                  </div>
+                  <div className="bg-slate-50 rounded p-1 border border-slate-200 text-slate-800">
+                    <span className="text-[8px] font-bold uppercase block">{megaJointReport.ternos.highFreqThreshold}+x</span>
+                    <strong className="text-xs font-black tabular-nums">{megaJointReport.ternos.highFrequency}</strong>
+                  </div>
+                </div>
+              </div>
+
+              {/* Quadras */}
+              <div className="bg-white/90 rounded-lg p-2 border border-slate-200 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-black text-slate-800">Quadras ({megaJointReport.quadras.total})</span>
+                  <span className="font-mono text-[9px] text-slate-500">
+                    Média: {megaJointReport.quadras.avgHistoricalFrequency.toFixed(3)}x • Rec({megaJointReport.recentWindowSize}c): {megaJointReport.quadras.recentHitsCount}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1 text-center">
+                  <div className="bg-emerald-50 rounded p-1 border border-emerald-200 text-emerald-900">
+                    <span className="text-[8px] font-bold uppercase block">Inéd.</span>
+                    <strong className="text-xs font-black tabular-nums">{megaJointReport.quadras.unseen}</strong>
+                  </div>
+                  <div className="bg-amber-50 rounded p-1 border border-amber-200 text-amber-900">
+                    <span className="text-[8px] font-bold uppercase block">1x</span>
+                    <strong className="text-xs font-black tabular-nums">{megaJointReport.quadras.once}</strong>
+                  </div>
+                  <div className="bg-rose-50 rounded p-1 border border-rose-200 text-rose-900">
+                    <span className="text-[8px] font-bold uppercase block">2+x</span>
+                    <strong className="text-xs font-black tabular-nums">{megaJointReport.quadras.reincident}</strong>
+                  </div>
+                  <div className="bg-slate-50 rounded p-1 border border-slate-200 text-slate-800">
+                    <span className="text-[8px] font-bold uppercase block">Já saíram</span>
+                    <strong className="text-xs font-black tabular-nums">{megaJointReport.quadras.once + megaJointReport.quadras.reincident}</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Lista Detalhada de Grupos (Ternos e Quadras com datas/concursos/intervalos) */}
+            {showRepeatedQuads && (
+              <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('quadras')}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black cursor-pointer border ${
+                      detailTab === 'quadras' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Quadras ({megaJointReport.quadras.total})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailTab('ternos')}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black cursor-pointer border ${
+                      detailTab === 'ternos' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Ternos ({megaJointReport.ternos.total})
+                  </button>
+                </div>
+
+                <div className="max-h-44 overflow-y-auto space-y-1 pr-1">
+                  {(detailTab === 'quadras' ? megaJointReport.quadraDetails : megaJointReport.tripleDetails)?.map(item => (
+                    <div
+                      key={item.numbers.join('-')}
+                      className={`flex flex-wrap items-center justify-between gap-1.5 px-2 py-1 rounded-lg border text-[10px] ${
+                        item.occurrences === 0
+                          ? 'bg-white text-slate-700 border-slate-200'
+                          : item.occurrences >= 2
+                          ? 'bg-rose-50 text-rose-950 border-rose-200'
+                          : 'bg-amber-50 text-amber-950 border-amber-200'
+                      }`}
+                    >
+                      <span className="font-mono font-black">
+                        {item.numbers.map(n => n.toString().padStart(2, '0')).join('-')}
+                      </span>
+                      <span className="text-[9px] font-semibold">
+                        {item.occurrences === 0
+                          ? 'Inédita (0x)'
+                          : `${item.occurrences}x (${item.distinctContests} conc. • ${item.repetitionsBeyondFirst} rep.) • 1ª #${item.firstOccurrenceContest} (${item.firstOccurrenceDate}) • Últ. #${item.lastOccurrenceContest} (${item.lastOccurrenceDate}) • Δ ${item.intervalSinceLastOccurrence}c`}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Indicador de Reincidência Histórica de Quadras (+Milionária) */}
+        {quadraStats && quadraStats.totalQuadsInGame > 0 && (
+          <div className={`mb-3 rounded-xl border p-2.5 sm:p-3 space-y-2 ${
+            quadraStats.appearedCount === 0
+              ? 'bg-emerald-50/60 border-emerald-200/90'
+              : quadraStats.appearedTwiceOrMoreCount > 0
+              ? 'bg-rose-50/50 border-rose-200/90'
+              : 'bg-amber-50/50 border-amber-200/90'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <Grid3X3
+                  size={13}
+                  className={
+                    quadraStats.appearedCount === 0
+                      ? 'text-emerald-600'
+                      : quadraStats.appearedTwiceOrMoreCount > 0
+                      ? 'text-rose-600'
+                      : 'text-amber-600'
+                  }
+                />
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-800">
+                  Reincidência de Quadras
+                </span>
+                <span className="text-[10px] font-semibold text-slate-500">
+                  ({quadraStats.totalQuadsInGame} quadras • {quadraStats.totalDrawsAnalyzed.toLocaleString('pt-BR')} conc.)
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[9px] font-black border ${
+                    quadraStats.appearedCount === 0
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : quadraStats.appearedTwiceOrMoreCount > 0
+                      ? 'bg-rose-100 text-rose-800 border-rose-300'
+                      : 'bg-amber-100 text-amber-800 border-amber-300'
+                  }`}
+                >
+                  {quadraStats.appearedCount === 0
+                    ? '100% Inéditas'
+                    : `${quadraStats.appearedCount}/${quadraStats.totalQuadsInGame} já sorteadas`}
+                </span>
+
+                {quadraStats.repeatedQuadsSample.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRepeatedQuads(prev => !prev)}
+                    className="text-[10px] font-bold text-slate-600 hover:text-slate-900 flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <span>{showRepeatedQuads ? 'Ocultar' : 'Detalhar'}</span>
+                    {showRepeatedQuads ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5 text-center">
+              <div className={`rounded-lg p-1.5 border ${
+                quadraStats.appearedCount > 0
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-white/90 border-slate-200 text-slate-600'
+              }`}>
+                <p className="text-[9px] font-bold uppercase tracking-tight leading-tight">Já saíram</p>
+                <p className="text-sm font-black tabular-nums">{quadraStats.appearedCount}</p>
+              </div>
+              <div className={`rounded-lg p-1.5 border ${
+                quadraStats.appearedOnceCount > 0
+                  ? 'bg-orange-50 border-orange-200 text-orange-900'
+                  : 'bg-white/90 border-slate-200 text-slate-600'
+              }`}>
+                <p className="text-[9px] font-bold uppercase tracking-tight leading-tight">1 vez</p>
+                <p className="text-sm font-black tabular-nums">{quadraStats.appearedOnceCount}</p>
+              </div>
+              <div className={`rounded-lg p-1.5 border ${
+                quadraStats.appearedTwiceOrMoreCount > 0
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : 'bg-white/90 border-slate-200 text-slate-600'
+              }`}>
+                <p className="text-[9px] font-bold uppercase tracking-tight leading-tight">2+ vezes</p>
+                <p className="text-sm font-black tabular-nums">{quadraStats.appearedTwiceOrMoreCount}</p>
+              </div>
+              <div className={`rounded-lg p-1.5 border ${
+                quadraStats.unseenCount === quadraStats.totalQuadsInGame
+                  ? 'bg-emerald-100/80 border-emerald-300 text-emerald-950'
+                  : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+              }`}>
+                <p className="text-[9px] font-bold uppercase tracking-tight leading-tight">Inéditas</p>
+                <p className="text-sm font-black tabular-nums">{quadraStats.unseenCount}</p>
+              </div>
+            </div>
+
+            {showRepeatedQuads && quadraStats.repeatedQuadsSample.length > 0 && (
+              <div className="pt-1 border-t border-slate-200/70 flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                {quadraStats.repeatedQuadsSample.map((q) => {
+                  const label = q.numbers.map(n => n.toString().padStart(2, '0')).join('-');
+                  return (
+                    <span
+                      key={label}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border ${
+                        q.occurrences >= 2
+                          ? 'bg-rose-100 text-rose-900 border-rose-300'
+                          : 'bg-white text-slate-800 border-amber-300'
+                      }`}
+                    >
+                      <span>{label}</span>
+                      <span className="font-sans text-[9px] font-black opacity-85">({q.occurrences}x)</span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
 
         {/* Comparação Automática com Concursos Passados */}

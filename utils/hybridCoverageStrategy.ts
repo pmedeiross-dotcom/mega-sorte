@@ -12,6 +12,19 @@
 
 import { getQuadrant } from './megaSenaOfficialStats';
 import { analyzePortfolioCoverage, PortfolioCoverageMetrics } from './portfolioOptimizer';
+import { createHistoricalPredicate } from './historicalExclusion';
+import type { HistoricalExclusionMode, HistoricalScoringConfig } from '../types';
+import {
+  analyzePortfolioHistoricalReport,
+  DEFAULT_HISTORICAL_SCORING_CONFIG,
+  getMegaSenaHistoricalIndex,
+  getRecentWindowCounts,
+  HistoricalTernoQuadraIndex,
+  IntegratedHistoricalScoreBreakdown,
+  PortfolioHistoricalAggregateSummary,
+  RecentWindowCacheEntry,
+  scoreCandidateHistoricalFast
+} from './historicalTernoQuadraEngine';
 
 export interface HybridScoringWeights {
   /** Recompensa por cada par inédito ainda não coberto na carteira */
@@ -81,6 +94,8 @@ export interface HybridScoreBreakdown {
   spatialScore: number;
   consecutivePenalty: number;
   redundancyCost: number;
+  historicalScore?: number;
+  historicalBreakdown?: IntegratedHistoricalScoreBreakdown;
 }
 
 export interface PortfolioStructuralMetrics {
@@ -106,6 +121,7 @@ export interface HybridPostOptimizerContext {
   maxNum: number;
   rng: SeededRng;
   weights: HybridScoringWeights;
+  isAllowedTicket?: (nums: number[]) => boolean;
 }
 
 /**
@@ -129,6 +145,14 @@ export interface HybridCoverageOptions {
   customPostOptimizer?: HybridPostOptimizerHook;
   /** Subconjunto opcional de dezenas (padrão 01..60) */
   subPoolNumbers?: number[];
+  /** Filtro anti-repetição histórica (ignora Sena, Quina, Quadra e opcionalmente Terno recente) */
+  historicalExclusionMode?: HistoricalExclusionMode;
+  /** Sorteios oficiais extras recentes além do arquivo embutido */
+  extraHistoricalDraws?: number[][];
+  /** Configuração da pontuação histórica integrada de Ternos e Quadras (critério secundário) */
+  historicalScoring?: Partial<HistoricalScoringConfig>;
+  /** Índice histórico pré-computado/causal opcional (ex: backtest cronológico walk-forward) */
+  historicalIndex?: HistoricalTernoQuadraIndex;
 }
 
 export interface HybridPortfolioResult {
@@ -145,6 +169,13 @@ export interface HybridPortfolioResult {
   games: number[][];
   coverage: PortfolioCoverageMetrics;
   structuralMetrics: PortfolioStructuralMetrics;
+  historicalScoringUsed?: HistoricalScoringConfig;
+  historicalReport?: PortfolioHistoricalAggregateSummary;
+  historicalFilterStats?: {
+    modeRequested: HistoricalExclusionMode;
+    rejectedCandidates: number;
+    relaxedCount: number;
+  };
 }
 
 /**
@@ -472,6 +503,11 @@ export function evaluateHybridCandidateScore(params: {
   expectedFreqPerNumber: number;
   existingMasks: Array<[number, number]>;
   weights: HybridScoringWeights;
+  historicalContext?: {
+    index: HistoricalTernoQuadraIndex;
+    config: HistoricalScoringConfig;
+    recentEntry?: RecentWindowCacheEntry;
+  };
 }): HybridScoreBreakdown {
   const {
     candidate,
@@ -481,7 +517,8 @@ export function evaluateHybridCandidateScore(params: {
     numFreq,
     expectedFreqPerNumber,
     existingMasks,
-    weights
+    weights,
+    historicalContext
   } = params;
 
   const k = candidate.length;
@@ -530,8 +567,77 @@ export function evaluateHybridCandidateScore(params: {
   }
   const frequencyBalanceCost = freqDeviationSum * weights.frequencyBalancePenalty;
 
-  // Análise estrutural do candidato (itens 4, 5, 6 e 7)
-  const st = inspectTicketStructure(candidate);
+  // Análise estrutural do candidato em passagem única sem alocações (itens 4, 5, 6 e 7)
+  let sum = 0;
+  let evenCount = 0;
+  let q0 = 0, q1 = 0, q2 = 0, q3 = 0;
+  let dec0 = 0, dec1 = 0, dec2 = 0, dec3 = 0, dec4 = 0, dec5 = 0;
+  let currentRun = 1;
+  let consecutiveRunsOf2 = 0;
+  let consecutiveRunsOf3 = 0;
+  let consecutiveRunsOf4Plus = 0;
+
+  for (let i = 0; i < k; i++) {
+    const n = candidate[i];
+    sum += n;
+    if ((n & 1) === 0) evenCount++;
+    const zeroBased = n - 1;
+    const row = (zeroBased / 10) | 0;
+    const col = zeroBased - row * 10;
+    if (row < 3) {
+      if (col < 5) q0++;
+      else q1++;
+    } else {
+      if (col < 5) q2++;
+      else q3++;
+    }
+    if (row === 0) dec0++;
+    else if (row === 1) dec1++;
+    else if (row === 2) dec2++;
+    else if (row === 3) dec3++;
+    else if (row === 4) dec4++;
+    else dec5++;
+
+    if (i > 0) {
+      if (n === candidate[i - 1] + 1) {
+        currentRun++;
+      } else {
+        if (currentRun === 2) consecutiveRunsOf2++;
+        else if (currentRun === 3) consecutiveRunsOf3++;
+        else if (currentRun >= 4) consecutiveRunsOf4Plus++;
+        currentRun = 1;
+      }
+    }
+  }
+  if (currentRun === 2) consecutiveRunsOf2++;
+  else if (currentRun === 3) consecutiveRunsOf3++;
+  else if (currentRun >= 4) consecutiveRunsOf4Plus++;
+
+  const oddCount = k - evenCount;
+  const maxParityDiff = (k & 1) === 0 ? 2 : 3;
+  const isBalancedParity = k >= 4
+    ? Math.abs(evenCount - oddCount) <= maxParityDiff
+    : Math.abs(evenCount - oddCount) <= 1;
+
+  const distinctQuadrants = (q0 > 0 ? 1 : 0) + (q1 > 0 ? 1 : 0) + (q2 > 0 ? 1 : 0) + (q3 > 0 ? 1 : 0);
+  let maxInQuadrant = q0;
+  if (q1 > maxInQuadrant) maxInQuadrant = q1;
+  if (q2 > maxInQuadrant) maxInQuadrant = q2;
+  if (q3 > maxInQuadrant) maxInQuadrant = q3;
+
+  const distinctDecades =
+    (dec0 > 0 ? 1 : 0) +
+    (dec1 > 0 ? 1 : 0) +
+    (dec2 > 0 ? 1 : 0) +
+    (dec3 > 0 ? 1 : 0) +
+    (dec4 > 0 ? 1 : 0) +
+    (dec5 > 0 ? 1 : 0);
+  let maxInDecade = dec0;
+  if (dec1 > maxInDecade) maxInDecade = dec1;
+  if (dec2 > maxInDecade) maxInDecade = dec2;
+  if (dec3 > maxInDecade) maxInDecade = dec3;
+  if (dec4 > maxInDecade) maxInDecade = dec4;
+  if (dec5 > maxInDecade) maxInDecade = dec5;
 
   // 4. Adequação da soma (160–240 para 6 dez., proporcional para 7+ dez., como preferência SUAVE)
   const goldMin = k === 6 ? 160 : Math.round((160 * k) / 6);
@@ -539,23 +645,23 @@ export function evaluateHybridCandidateScore(params: {
   const goldCenter = k === 6 ? 190 : Math.round((190 * k) / 6);
   const goldSpan = k === 6 ? 60 : Math.max(60, Math.round((60 * k) / 6));
   let sumScore = 0;
-  if (st.sum >= goldMin && st.sum <= goldMax) {
+  if (sum >= goldMin && sum <= goldMax) {
     // Pico suave perto do centro histórico (~183–200 em 6 dezenas; ~222 em 7 dezenas)
-    const distFromCenter = Math.abs(st.sum - goldCenter);
+    const distFromCenter = Math.abs(sum - goldCenter);
     sumScore = weights.sumSoftBonus * (1 - (distFromCenter / goldSpan) * 0.25);
   } else {
-    const excess = st.sum < goldMin ? goldMin - st.sum : st.sum - goldMax;
+    const excess = sum < goldMin ? goldMin - sum : sum - goldMax;
     sumScore = -Math.min(weights.sumSoftBonus * 2.2, excess * weights.sumSoftSlopePenalty);
   }
 
   // 5. Equilíbrio de paridade (para 6 dez.: 3P/3I > 2P/4I ou 4P/2I; para 7 dez.: 4P/3I ou 3P/4I > 5P/2I ou 2P/5I)
-  const parityDiff = Math.abs(st.evenCount - st.oddCount);
+  const parityDiff = Math.abs(evenCount - oddCount);
   let parityScore = 0;
   if (parityDiff <= 1) {
     parityScore = weights.parityBalanceBonus;
-  } else if (st.isBalancedParity) {
+  } else if (isBalancedParity) {
     parityScore = weights.parityBalanceBonus * 0.72;
-  } else if (st.evenCount === 1 || st.oddCount === 1) {
+  } else if (evenCount === 1 || oddCount === 1) {
     parityScore = -weights.parityExtremePenalty;
   } else {
     parityScore = -weights.parityExtremePenalty * 1.8;
@@ -563,22 +669,22 @@ export function evaluateHybridCandidateScore(params: {
 
   // 6. Dispersão espacial por quadrantes reais (6x10) e faixas de dezenas
   let spatialScore = 0;
-  if (st.distinctQuadrants === 4) spatialScore += weights.quadrantDispersionBonus;
-  else if (st.distinctQuadrants === 3) spatialScore += weights.quadrantDispersionBonus * 0.65;
-  else if (st.distinctQuadrants <= 2) spatialScore -= weights.regionConcentrationPenalty;
+  if (distinctQuadrants === 4) spatialScore += weights.quadrantDispersionBonus;
+  else if (distinctQuadrants === 3) spatialScore += weights.quadrantDispersionBonus * 0.65;
+  else if (distinctQuadrants <= 2) spatialScore -= weights.regionConcentrationPenalty;
 
-  if (st.distinctDecades >= 5) spatialScore += weights.decadeDispersionBonus;
-  else if (st.distinctDecades === 4) spatialScore += weights.decadeDispersionBonus * 0.6;
-  else if (st.distinctDecades <= 2) spatialScore -= weights.regionConcentrationPenalty * 0.8;
+  if (distinctDecades >= 5) spatialScore += weights.decadeDispersionBonus;
+  else if (distinctDecades === 4) spatialScore += weights.decadeDispersionBonus * 0.6;
+  else if (distinctDecades <= 2) spatialScore -= weights.regionConcentrationPenalty * 0.8;
 
-  if (st.maxInQuadrant >= (k >= 8 ? 5 : 4)) spatialScore -= weights.regionConcentrationPenalty;
-  if (st.maxInDecade >= (k >= 7 ? 4 : 3)) spatialScore -= weights.regionConcentrationPenalty * 0.7;
+  if (maxInQuadrant >= (k >= 8 ? 5 : 4)) spatialScore -= weights.regionConcentrationPenalty;
+  if (maxInDecade >= (k >= 7 ? 4 : 3)) spatialScore -= weights.regionConcentrationPenalty * 0.7;
 
   // 7. Penalização progressiva por sequências consecutivas (não eliminatória)
   const consecutivePenalty =
-    st.consecutiveRunsOf2 * weights.consecutiveLen2Penalty +
-    st.consecutiveRunsOf3 * weights.consecutiveLen3Penalty +
-    st.consecutiveRunsOf4Plus * weights.consecutiveLen4PlusPenalty;
+    consecutiveRunsOf2 * weights.consecutiveLen2Penalty +
+    consecutiveRunsOf3 * weights.consecutiveLen3Penalty +
+    consecutiveRunsOf4Plus * weights.consecutiveLen4PlusPenalty;
 
   // 8. Penalização de redundância com jogos já presentes na carteira
   let redundancyCost = 0;
@@ -601,12 +707,26 @@ export function evaluateHybridCandidateScore(params: {
     }
   }
 
+  // 9. Pontuação Histórica Integrada (Ternos e Quadras) — estritamente secundária à cobertura combinatória
+  let historicalBreakdown: IntegratedHistoricalScoreBreakdown | undefined;
+  let historicalScore = 0;
+  if (historicalContext && maxNum === 60 && (historicalContext.config.enableTernoAnalysis || historicalContext.config.enableQuadraAnalysis)) {
+    historicalBreakdown = scoreCandidateHistoricalFast(
+      candidate,
+      historicalContext.index,
+      historicalContext.config,
+      historicalContext.recentEntry
+    );
+    historicalScore = historicalBreakdown.historicalTotalScore;
+  }
+
   const totalScore =
     pairReward +
     tripleReward +
     sumScore +
     parityScore +
-    spatialScore -
+    spatialScore +
+    historicalScore -
     pairCollisionCost -
     tripleCollisionCost -
     frequencyBalanceCost -
@@ -626,7 +746,9 @@ export function evaluateHybridCandidateScore(params: {
     parityScore,
     spatialScore,
     consecutivePenalty,
-    redundancyCost
+    redundancyCost,
+    historicalScore,
+    historicalBreakdown
   };
 }
 
@@ -685,6 +807,8 @@ function runLocalSwapPostOptimization(ctx: HybridPostOptimizerContext, maxIterat
     return uniqueP * 2 + uniqueT;
   };
 
+  const isAllowedTicket = ctx.isAllowedTicket;
+
   for (let iter = 0; iter < maxIterations; iter++) {
     const idx = rng.nextInt(0, working.length - 1);
     const oldTicket = working[idx];
@@ -698,6 +822,7 @@ function runLocalSwapPostOptimization(ctx: HybridPostOptimizerContext, maxIterat
     candidate.sort((a, b) => a - b);
     const candKey = candidate.join('-');
     if (ticketKeys.has(candKey)) continue;
+    if (isAllowedTicket && !isAllowedTicket(candidate)) continue;
 
     addTicketCounts(oldTicket, -1);
     const oldContrib = countUniqueContributions(oldTicket, pairCounts, tripleCounts);
@@ -751,52 +876,117 @@ export function generateHybridCoveragePortfolio(
   const pairCounts = new Uint16Array(stride1 * stride1);
   const tripleCounts = new Uint16Array(stride1 * stride1 * stride1);
   const numFreq = new Uint16Array(stride1);
-  const usedTickets = new Set<string>();
+  const usedMaskMap = new Map<number, number[]>();
   const existingMasks: Array<[number, number]> = [];
   const games: number[][] = [];
 
-  const expectedFreqPerNumber = (safeSize * betSize) / activePool.length;
-  const poolWithNoise = activePool.map(num => ({ num, key: 0 }));
-
-  const drawUniformCandidate = (): number[] => {
-    const copy = [...activePool];
-    for (let i = 0; i < betSize; i++) {
-      const j = rng.nextInt(i, copy.length - 1);
-      const tmp = copy[i];
-      copy[i] = copy[j];
-      copy[j] = tmp;
+  const isMaskUsed = (lo: number, hi: number): boolean => {
+    const list = usedMaskMap.get(lo);
+    if (!list) return false;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] === hi) return true;
     }
-    return copy.slice(0, betSize).sort((a, b) => a - b);
+    return false;
   };
 
-  const drawFrequencyGuidedCandidate = (noiseAmplitude: number): number[] => {
-    for (let i = 0; i < poolWithNoise.length; i++) {
-      const n = poolWithNoise[i].num;
-      poolWithNoise[i].key = numFreq[n] + (rng.next() - 0.5) * noiseAmplitude;
-    }
-    poolWithNoise.sort((a, b) => a.key - b.key);
+  const markMaskUsed = (lo: number, hi: number) => {
+    const list = usedMaskMap.get(lo);
+    if (list) list.push(hi);
+    else usedMaskMap.set(lo, [hi]);
+  };
+
+  const poolLen = activePool.length;
+  const poolScores = new Float64Array(poolLen);
+  const poolUsedFlags = new Uint8Array(poolLen);
+  const scratchPool = new Int32Array(poolLen);
+
+  const drawUniformCandidate = (): number[] => {
+    for (let i = 0; i < poolLen; i++) scratchPool[i] = activePool[i];
     const chosen: number[] = new Array(betSize);
     for (let i = 0; i < betSize; i++) {
-      chosen[i] = poolWithNoise[i].num;
+      const j = rng.nextInt(i, poolLen - 1);
+      const val = scratchPool[j];
+      scratchPool[j] = scratchPool[i];
+      chosen[i] = val;
     }
     chosen.sort((a, b) => a - b);
     return chosen;
   };
 
+  const drawFrequencyGuidedCandidate = (noiseAmplitude: number): number[] => {
+    for (let i = 0; i < poolLen; i++) {
+      poolScores[i] = numFreq[activePool[i]] + (rng.next() - 0.5) * noiseAmplitude;
+      poolUsedFlags[i] = 0;
+    }
+    const chosen: number[] = new Array(betSize);
+    for (let pick = 0; pick < betSize; pick++) {
+      let bestIdx = -1;
+      let bestVal = 1e18;
+      for (let i = 0; i < poolLen; i++) {
+        if (poolUsedFlags[i] === 0 && poolScores[i] < bestVal) {
+          bestVal = poolScores[i];
+          bestIdx = i;
+        }
+      }
+      poolUsedFlags[bestIdx] = 1;
+      chosen[pick] = activePool[bestIdx];
+    }
+    chosen.sort((a, b) => a - b);
+    return chosen;
+  };
+
+  const resolvedExclusionMode: HistoricalExclusionMode = options.historicalExclusionMode ?? 'off';
+  const lotteryKind = maxNum === 50 ? 'maismilionaria' : 'megasena';
+  const histFilter = createHistoricalPredicate(lotteryKind, resolvedExclusionMode, options.extraHistoricalDraws);
+  const useHistFilter = resolvedExclusionMode !== 'off';
+  const effectiveCandidatesPerTicket = useHistFilter && betSize >= 7
+    ? Math.max(candidatesPerTicket, 650)
+    : candidatesPerTicket;
+  let rejectedHistoricalCandidates = 0;
+  let relaxedTicketsCount = 0;
+
+  // Pré-computação única do índice histórico de Ternos e Quadras (zero recálculo por candidato)
+  const resolvedHistScoring: HistoricalScoringConfig = {
+    ...DEFAULT_HISTORICAL_SCORING_CONFIG,
+    ...(options.historicalScoring || {})
+  };
+  const useIntegratedHistScoring =
+    maxNum === 60 &&
+    (resolvedHistScoring.enableTernoAnalysis || resolvedHistScoring.enableQuadraAnalysis);
+  const hIndexForScoring =
+    maxNum === 60 && (useIntegratedHistScoring || options.historicalIndex)
+      ? options.historicalIndex || getMegaSenaHistoricalIndex(undefined, options.extraHistoricalDraws)
+      : undefined;
+  const hRecentEntry =
+    hIndexForScoring && useIntegratedHistScoring && resolvedHistScoring.enableRecentAnalysis
+      ? getRecentWindowCounts(hIndexForScoring, resolvedHistScoring.recentWindowSize)
+      : undefined;
+  const historicalContext =
+    useIntegratedHistScoring && hIndexForScoring
+      ? { index: hIndexForScoring, config: resolvedHistScoring, recentEntry: hRecentEntry }
+      : undefined;
+
   for (let g = 0; g < safeSize; g++) {
     let bestCandidate: number[] = [];
+    let bestLo = 0;
+    let bestHi = 0;
     let bestScore = -1e15;
     const progressiveExpectedFreq = ((g + 1) * betSize) / activePool.length;
 
-    for (let c = 0; c < candidatesPerTicket; c++) {
+    for (let c = 0; c < effectiveCandidatesPerTicket; c++) {
       // 80% candidatos guiados por menor frequência atual + ruído determinístico; 20% exploração uniforme
       const candidate =
         c % 5 === 4
           ? drawUniformCandidate()
           : drawFrequencyGuidedCandidate(2.4);
 
-      const key = candidate.join('-');
-      if (usedTickets.has(key)) continue;
+      const [cLo, cHi] = encodeMask60(candidate);
+      if (isMaskUsed(cLo, cHi)) continue;
+
+      if (useHistFilter && histFilter.isExcluded(candidate, 0)) {
+        rejectedHistoricalCandidates++;
+        continue;
+      }
 
       const breakdown = evaluateHybridCandidateScore({
         candidate,
@@ -806,12 +996,57 @@ export function generateHybridCoveragePortfolio(
         numFreq,
         expectedFreqPerNumber: progressiveExpectedFreq,
         existingMasks,
-        weights
+        weights,
+        historicalContext
       });
 
-      if (breakdown.totalScore > bestScore) {
-        bestScore = breakdown.totalScore;
+      const tripleTieBreaker = useHistFilter ? histFilter.countHistoricalTriples(candidate) * 0.12 : 0;
+      const effectiveScore = breakdown.totalScore - tripleTieBreaker;
+
+      if (effectiveScore > bestScore) {
+        bestScore = effectiveScore;
         bestCandidate = candidate;
+        bestLo = cLo;
+        bestHi = cHi;
+      }
+    }
+
+    if (bestCandidate.length !== betSize && useHistFilter) {
+      // Fallback progressivo (apenas se nenhum candidato passou no tier estrito, ex: 8-15 dezenas)
+      for (const tier of [1, 2, 3] as const) {
+        let foundInTier = false;
+        const tierBudget = tier === 1 ? 260 : 180;
+        for (let c = 0; c < tierBudget; c++) {
+          const cand = c % 2 === 0 ? drawFrequencyGuidedCandidate(2.4) : drawUniformCandidate();
+          const [cLo, cHi] = encodeMask60(cand);
+          if (isMaskUsed(cLo, cHi)) continue;
+          if (histFilter.isExcluded(cand, tier)) {
+            rejectedHistoricalCandidates++;
+            continue;
+          }
+          const breakdown = evaluateHybridCandidateScore({
+            candidate: cand,
+            maxNum,
+            pairCounts,
+            tripleCounts,
+            numFreq,
+            expectedFreqPerNumber: progressiveExpectedFreq,
+            existingMasks,
+            weights,
+            historicalContext
+          });
+          if (breakdown.totalScore > bestScore) {
+            bestScore = breakdown.totalScore;
+            bestCandidate = cand;
+            bestLo = cLo;
+            bestHi = cHi;
+            foundInTier = true;
+          }
+        }
+        if (foundInTier) {
+          relaxedTicketsCount++;
+          break;
+        }
       }
     }
 
@@ -820,22 +1055,24 @@ export function generateHybridCoveragePortfolio(
       while (guard < 400) {
         guard++;
         const fallback = drawUniformCandidate();
-        const fKey = fallback.join('-');
-        if (!usedTickets.has(fKey)) {
+        const [fLo, fHi] = encodeMask60(fallback);
+        if (!isMaskUsed(fLo, fHi) && (!useHistFilter || !histFilter.isExcluded(fallback, 2))) {
           bestCandidate = fallback;
+          bestLo = fLo;
+          bestHi = fHi;
           break;
         }
       }
       if (bestCandidate.length !== betSize) {
         bestCandidate = drawUniformCandidate();
+        [bestLo, bestHi] = encodeMask60(bestCandidate);
       }
     }
 
-    const finalKey = bestCandidate.join('-');
-    usedTickets.add(finalKey);
+    markMaskUsed(bestLo, bestHi);
     games.push(bestCandidate);
     if (maxNum <= 60) {
-      existingMasks.push(encodeMask60(bestCandidate));
+      existingMasks.push([bestLo, bestHi]);
     }
 
     // Atualiza frequências, pares e trincas após cada seleção gulosa
@@ -868,15 +1105,24 @@ export function generateHybridCoveragePortfolio(
     postOptimizationApplied = true;
   } else if (options.enablePostOptimization) {
     const iters = Math.max(50, Math.min(2000, options.postOptimizationIterations ?? 240));
-    finalGames = runLocalSwapPostOptimization(
-      { games, betSize, maxNum, rng, weights },
-      iters
-    );
+    const postCtx = {
+      games,
+      betSize,
+      maxNum,
+      rng,
+      weights,
+      isAllowedTicket: useHistFilter ? (nums: number[]) => !histFilter.isExcluded(nums, 0) : undefined
+    };
+    finalGames = runLocalSwapPostOptimization(postCtx, iters);
     postOptimizationApplied = true;
   }
 
   const coverage = analyzePortfolioCoverage(finalGames, maxNum);
   const structuralMetrics = analyzePortfolioStructuralMetrics(finalGames);
+  const historicalReport =
+    hIndexForScoring && maxNum === 60
+      ? analyzePortfolioHistoricalReport(finalGames, hIndexForScoring, resolvedHistScoring)
+      : undefined;
 
   return {
     strategyId: 'hybrid_combinatorial',
@@ -886,12 +1132,21 @@ export function generateHybridCoveragePortfolio(
     ticketCount: finalGames.length,
     betSize,
     maxNum,
-    candidatesPerTicket,
+    candidatesPerTicket: effectiveCandidatesPerTicket,
     weightsUsed: weights,
     postOptimizationApplied,
     games: finalGames,
     coverage,
-    structuralMetrics
+    structuralMetrics,
+    historicalScoringUsed: resolvedHistScoring,
+    historicalReport,
+    historicalFilterStats: useHistFilter
+      ? {
+          modeRequested: resolvedExclusionMode,
+          rejectedCandidates: rejectedHistoricalCandidates,
+          relaxedCount: relaxedTicketsCount
+        }
+      : undefined
   };
 }
 
@@ -903,12 +1158,42 @@ export function generateHybridSingleGame(options?: {
   maxNum?: number;
   seed?: number | string;
   candidatesCount?: number;
-}): { numbers: number[]; seed: number; breakdown: HybridScoreBreakdown } {
+  historicalExclusionMode?: HistoricalExclusionMode;
+  extraHistoricalDraws?: number[][];
+  historicalScoring?: Partial<HistoricalScoringConfig>;
+  historicalIndex?: HistoricalTernoQuadraIndex;
+}): { numbers: number[]; seed: number; breakdown: HybridScoreBreakdown; rejectedHistoricalCandidates: number } {
   const betSize = Math.max(6, Math.min(15, Math.trunc(options?.betSize ?? 6)));
   const maxNum = Math.max(betSize, Math.min(60, Math.trunc(options?.maxNum ?? 60)));
-  const candidatesCount = Math.max(20, Math.min(500, Math.trunc(options?.candidatesCount ?? 120)));
+  const exclusionMode: HistoricalExclusionMode = options?.historicalExclusionMode ?? 'off';
+  const useHistFilter = exclusionMode !== 'off';
+  const baseCandidates = Math.max(20, Math.min(500, Math.trunc(options?.candidatesCount ?? 120)));
+  const candidatesCount = useHistFilter ? Math.max(baseCandidates, betSize >= 7 ? 700 : 280) : baseCandidates;
   const seed = options?.seed !== undefined ? normalizeSeed(options.seed) : createExplicitRandomSeed();
   const rng = new SeededRng(seed);
+
+  const lotteryKind = maxNum === 50 ? 'maismilionaria' : 'megasena';
+  const histFilter = createHistoricalPredicate(lotteryKind, exclusionMode, options?.extraHistoricalDraws);
+
+  const resolvedHistScoring: HistoricalScoringConfig = {
+    ...DEFAULT_HISTORICAL_SCORING_CONFIG,
+    ...(options?.historicalScoring || {})
+  };
+  const useIntegratedHistScoring =
+    maxNum === 60 &&
+    (resolvedHistScoring.enableTernoAnalysis || resolvedHistScoring.enableQuadraAnalysis);
+  const hIndex =
+    useIntegratedHistScoring
+      ? options?.historicalIndex || getMegaSenaHistoricalIndex(undefined, options?.extraHistoricalDraws)
+      : undefined;
+  const hRecentEntry =
+    hIndex && resolvedHistScoring.enableRecentAnalysis
+      ? getRecentWindowCounts(hIndex, resolvedHistScoring.recentWindowSize)
+      : undefined;
+  const historicalContext =
+    useIntegratedHistScoring && hIndex
+      ? { index: hIndex, config: resolvedHistScoring, recentEntry: hRecentEntry }
+      : undefined;
 
   const stride1 = maxNum + 1;
   const emptyPairs = new Uint16Array(stride1 * stride1);
@@ -917,36 +1202,50 @@ export function generateHybridSingleGame(options?: {
 
   const pool = Array.from({ length: maxNum }, (_, i) => i + 1);
   let bestNumbers: number[] = [];
+  let bestScore = -1e15;
   let bestBreakdown: HybridScoreBreakdown | null = null;
+  let rejectedHistoricalCandidates = 0;
 
-  for (let c = 0; c < candidatesCount; c++) {
-    const copy = [...pool];
-    for (let i = 0; i < betSize; i++) {
-      const j = rng.nextInt(i, copy.length - 1);
-      const tmp = copy[i];
-      copy[i] = copy[j];
-      copy[j] = tmp;
+  for (const tier of (useHistFilter ? ([0, 1, 2, 3] as const) : ([0] as const))) {
+    const budget = tier === 0 ? candidatesCount : 240;
+    for (let c = 0; c < budget; c++) {
+      const copy = [...pool];
+      for (let i = 0; i < betSize; i++) {
+        const j = rng.nextInt(i, copy.length - 1);
+        const tmp = copy[i];
+        copy[i] = copy[j];
+        copy[j] = tmp;
+      }
+      const cand = copy.slice(0, betSize).sort((a, b) => a - b);
+      if (useHistFilter && histFilter.isExcluded(cand, tier)) {
+        rejectedHistoricalCandidates++;
+        continue;
+      }
+      const breakdown = evaluateHybridCandidateScore({
+        candidate: cand,
+        maxNum,
+        pairCounts: emptyPairs,
+        tripleCounts: emptyTriples,
+        numFreq: emptyFreq,
+        expectedFreqPerNumber: 1,
+        existingMasks: [],
+        weights: DEFAULT_HYBRID_WEIGHTS,
+        historicalContext
+      });
+      const score = breakdown.totalScore - (useHistFilter ? histFilter.countHistoricalTriples(cand) * 0.12 : 0);
+      if (!bestBreakdown || score > bestScore) {
+        bestScore = score;
+        bestBreakdown = breakdown;
+        bestNumbers = cand;
+      }
     }
-    const cand = copy.slice(0, betSize).sort((a, b) => a - b);
-    const breakdown = evaluateHybridCandidateScore({
-      candidate: cand,
-      maxNum,
-      pairCounts: emptyPairs,
-      tripleCounts: emptyTriples,
-      numFreq: emptyFreq,
-      expectedFreqPerNumber: 1,
-      existingMasks: [],
-      weights: DEFAULT_HYBRID_WEIGHTS
-    });
-    if (!bestBreakdown || breakdown.totalScore > bestBreakdown.totalScore) {
-      bestBreakdown = breakdown;
-      bestNumbers = cand;
-    }
+    if (bestNumbers.length === betSize) break;
   }
 
   return {
     numbers: bestNumbers,
     seed,
-    breakdown: bestBreakdown!
+    breakdown: bestBreakdown!,
+    rejectedHistoricalCandidates
   };
 }
