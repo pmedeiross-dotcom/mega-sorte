@@ -474,6 +474,7 @@ class OfflineCacheManager {
         navigator.serviceWorker.register('/sw.js')
           .then((registration) => {
             this.swActive = true;
+            registration.update().catch(() => {});
             console.log('[OfflineCache] Service Worker registrado com sucesso:', registration.scope);
           })
           .catch((error) => {

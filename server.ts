@@ -306,10 +306,26 @@ async function startServer() {
     }
   });
 
-  if (process.env.NODE_ENV === 'production') {
-    const distDir = path.join(__dirname, 'dist');
-    app.use(express.static(distDir));
+  const distDir = path.join(__dirname, 'dist');
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.npm_lifecycle_event === 'start' && fs.existsSync(distDir));
+
+  if (isProd) {
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        }
+      })
+    );
     app.use((_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
@@ -326,7 +342,7 @@ async function startServer() {
         const indexPath = path.join(__dirname, 'index.html');
         const template = fs.readFileSync(indexPath, 'utf-8');
         const html = await vite.transformIndexHtml(req.originalUrl, template);
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(html);
+        res.status(200).set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }).end(html);
       } catch (e) {
         next(e);
       }
