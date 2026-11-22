@@ -5,6 +5,7 @@
 
 import { MAIS_MILIONARIA_OFFICIAL_DRAWS, MaisMilionariaDraw, TOTAL_MAIS_MILIONARIA_CONCURSOS } from './maisMilionariaContestsData';
 import { MAIS_MILIONARIA_FREQUENCY_DATA } from './maisMilionariaOfficialStats';
+import { getSyncedExtraDraws } from './syncedDrawsStorage';
 import { 
   NumberDetailedAnalysis, 
   NumberBehavior, 
@@ -41,25 +42,31 @@ export const getMaisMilionariaQuadrant = (num: number): number => {
   return 3; // Q4
 };
 
-export const buildMaisMilionariaDrawsListWithLatest = (latestCustom?: { contestNumber: number; date: string; numbers: number[] }): MaisMilionariaDraw[] => {
-  const base = [...MAIS_MILIONARIA_OFFICIAL_DRAWS];
-  if (!latestCustom || !latestCustom.numbers || latestCustom.numbers.length < 6) return base;
-  if (base[0] && base[0].contest === latestCustom.contestNumber) {
-    base[0] = {
-      contest: latestCustom.contestNumber,
-      date: latestCustom.date || base[0].date,
-      numbers: [...latestCustom.numbers].sort((a, b) => a - b)
-    };
-    return base;
+export const buildMaisMilionariaDrawsListWithLatest = (latestCustom?: { contestNumber: number; date: string; numbers: number[]; trevos?: number[] }): MaisMilionariaDraw[] => {
+  const synced = getSyncedExtraDraws('maismilionaria');
+  const byContest = new Map<number, MaisMilionariaDraw>();
+  for (const d of MAIS_MILIONARIA_OFFICIAL_DRAWS) {
+    byContest.set(d.contest, d);
   }
-  return [
-    {
+  for (const s of synced) {
+    if (s.numbers.length >= 6) {
+      byContest.set(s.contest, {
+        contest: s.contest,
+        date: s.date,
+        numbers: [...s.numbers].sort((a, b) => a - b),
+        trevos: s.trevos
+      });
+    }
+  }
+  if (latestCustom && latestCustom.numbers && latestCustom.numbers.length >= 6) {
+    byContest.set(latestCustom.contestNumber, {
       contest: latestCustom.contestNumber,
       date: latestCustom.date || new Date().toLocaleDateString('pt-BR'),
-      numbers: [...latestCustom.numbers].sort((a, b) => a - b)
-    },
-    ...base
-  ];
+      numbers: [...latestCustom.numbers].sort((a, b) => a - b),
+      trevos: latestCustom.trevos
+    });
+  }
+  return Array.from(byContest.values()).sort((a, b) => b.contest - a.contest);
 };
 
 export const computeAllMaisMilionariaAnalytics = (customDraws?: MaisMilionariaDraw[]) => {

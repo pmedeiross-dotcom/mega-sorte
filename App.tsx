@@ -101,6 +101,7 @@ import {
   computeNextOfficialDrawDate,
   formatBrDateWithWeekday
 } from './services/lotteryApi';
+import { getSyncedExtraDraws } from './utils/syncedDrawsStorage';
 import { jsPDF } from 'jspdf';
 import { testConnection } from './firebase';
 import { 
@@ -120,36 +121,17 @@ const LOGIC_KEY = 'mega_sorte_logic_v3';
 
 const App: React.FC = () => {
   // Último Sorteio Oficial da Mega-Sena (Sempre Visível e Integrado)
-  const [latestOfficialDraw, setLatestOfficialDraw] = useState<OfficialDrawResult>(() => getStoredLatestOfficialDraw());
+  const [latestOfficialDraw, setLatestOfficialDraw] = useState<OfficialDrawResult>(() => getStoredLatestOfficialDraw('megasena'));
   const [isFetchingDraw, setIsFetchingDraw] = useState<boolean>(false);
 
   const [currentLottery, setCurrentLottery] = useState<LotteryType>('megasena');
-  const [latestMaisMilionariaDraw, setLatestMaisMilionariaDraw] = useState<OfficialDrawResult>(() => ({
-    contestNumber: LATEST_MAIS_MILIONARIA_DRAW.contest,
-    date: LATEST_MAIS_MILIONARIA_DRAW.date,
-    nextContestDate: computeNextOfficialDrawDate(LATEST_MAIS_MILIONARIA_DRAW.date, 'maismilionaria'),
-    numbers: LATEST_MAIS_MILIONARIA_DRAW.numbers,
-    trevos: LATEST_MAIS_MILIONARIA_DRAW.trevos || [1, 2],
-    accumulated: true,
-    estimatedNextPrize: "R$ 10.000.000,00",
-    prizeSena: "Acumulado",
-    lastUpdated: Date.now(),
-    source: 'official_archive',
-    lottery: 'maismilionaria'
-  }));
+  const [latestMaisMilionariaDraw, setLatestMaisMilionariaDraw] = useState<OfficialDrawResult>(() =>
+    getStoredLatestOfficialDraw('maismilionaria')
+  );
 
-  const [latestLotofacilDraw, setLatestLotofacilDraw] = useState<OfficialDrawResult>(() => ({
-    contestNumber: LATEST_LOTOFACIL_DRAW.contest,
-    date: LATEST_LOTOFACIL_DRAW.date,
-    nextContestDate: computeNextOfficialDrawDate(LATEST_LOTOFACIL_DRAW.date, 'lotofacil'),
-    numbers: LATEST_LOTOFACIL_DRAW.numbers,
-    accumulated: false,
-    estimatedNextPrize: "R$ 1.700.000,00",
-    prizeSena: "15 Acertos Premiado",
-    lastUpdated: Date.now(),
-    source: 'official_archive',
-    lottery: 'lotofacil'
-  }));
+  const [latestLotofacilDraw, setLatestLotofacilDraw] = useState<OfficialDrawResult>(() =>
+    getStoredLatestOfficialDraw('lotofacil')
+  );
 
   const [selectedTrevos, setSelectedTrevos] = useState<number[]>([1, 2]);
 
@@ -452,29 +434,63 @@ const App: React.FC = () => {
     };
   }, [currentUser, cloudSyncRetryNonce]);
 
-  // Sincronizar em segundo plano na inicialização para obter o último concurso oficial da Caixa
-  useEffect(() => {
-    fetchLatestOfficialDraw().then(({ draw, isLive, message }) => {
-      if (isLive) {
-        setLatestOfficialDraw(draw);
-        setMegaRefDraw(draw.numbers);
-        if (currentLottery === 'megasena') {
-          setTempRefInput(draw.numbers.join(', '));
+  const applySyncedOfficialDraw = (lottery: LotteryType, draw: OfficialDrawResult) => {
+    if (lottery === 'lotofacil') {
+      setLatestLotofacilDraw(draw);
+      setLotofacilRefDraw(draw.numbers);
+      if (currentLottery === 'lotofacil') {
+        setTempRefInput(draw.numbers.join(', '));
+        setSelectedCheckerContest(prev => (prev === 'custom' ? prev : draw.contestNumber));
+      }
+    } else if (lottery === 'maismilionaria') {
+      setLatestMaisMilionariaDraw(draw);
+      setMaisMilionariaRefDraw(draw.numbers);
+      if (draw.trevos && draw.trevos.length === 2) {
+        setMaisMilionariaRefTrevos(draw.trevos);
+      }
+      if (currentLottery === 'maismilionaria') {
+        setTempRefInput(draw.numbers.join(', '));
+        if (draw.trevos && draw.trevos.length === 2) {
+          setTempRefTrevosInput(draw.trevos.join(', '));
         }
-        showToast(message, 'info');
+        setSelectedCheckerContest(prev => (prev === 'custom' ? prev : draw.contestNumber));
+      }
+    } else {
+      setLatestOfficialDraw(draw);
+      setMegaRefDraw(draw.numbers);
+      if (currentLottery === 'megasena') {
+        setTempRefInput(draw.numbers.join(', '));
+        setSelectedCheckerContest(prev => (prev === 'custom' ? prev : draw.contestNumber));
+      }
+    }
+  };
+
+  // Sincronizar em segundo plano na inicialização e ao trocar de loteria
+  useEffect(() => {
+    let cancelled = false;
+    fetchLatestOfficialDraw(currentLottery).then(({ draw, isLive, message }) => {
+      if (cancelled || !isLive) return;
+      const currentContest =
+        currentLottery === 'lotofacil'
+          ? latestLotofacilDraw.contestNumber
+          : currentLottery === 'maismilionaria'
+          ? latestMaisMilionariaDraw.contestNumber
+          : latestOfficialDraw.contestNumber;
+      applySyncedOfficialDraw(currentLottery, draw);
+      if (draw.contestNumber > currentContest) {
+        showToast(message, 'success');
       }
     }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [currentLottery]);
 
   const handleRefreshLatestDraw = async () => {
     setIsFetchingDraw(true);
     try {
-      const { draw, isLive, message } = await fetchLatestOfficialDraw();
-      setLatestOfficialDraw(draw);
-      setMegaRefDraw(draw.numbers);
-      if (currentLottery === 'megasena') {
-        setTempRefInput(draw.numbers.join(', '));
-      }
+      const { draw, isLive, message } = await fetchLatestOfficialDraw(currentLottery);
+      applySyncedOfficialDraw(currentLottery, draw);
       showToast(message, isLive ? 'success' : 'info');
     } catch {
       showToast("Não foi possível buscar na Caixa no momento. Usando último concurso salvo.", 'info');
@@ -485,24 +501,31 @@ const App: React.FC = () => {
 
   const handleUpdateLatestDraw = (updated: OfficialDrawResult) => {
     if (currentLottery === 'lotofacil') {
-      setLatestLotofacilDraw(updated);
-      setLotofacilRefDraw(updated.numbers);
-      setTempRefInput(updated.numbers.join(', '));
-      showToast(`Concurso #${updated.contestNumber} da Lotofácil salvo com sucesso!`, 'success');
+      const clean = { ...updated, lottery: 'lotofacil' as const };
+      setLatestLotofacilDraw(clean);
+      saveStoredLatestOfficialDraw(clean);
+      setLotofacilRefDraw(clean.numbers);
+      setTempRefInput(clean.numbers.join(', '));
+      setSelectedCheckerContest(clean.contestNumber);
+      showToast(`Concurso #${clean.contestNumber} da Lotofácil salvo com sucesso!`, 'success');
     } else if (currentLottery === 'maismilionaria') {
-      setLatestMaisMilionariaDraw(updated);
-      setMaisMilionariaRefDraw(updated.numbers);
-      if (updated.trevos) setMaisMilionariaRefTrevos(updated.trevos);
-      setTempRefInput(updated.numbers.join(', '));
-      if (updated.trevos) setTempRefTrevosInput(updated.trevos.join(', '));
-      showToast(`Concurso #${updated.contestNumber} da +Milionária salvo com sucesso!`, 'success');
+      const clean = { ...updated, lottery: 'maismilionaria' as const };
+      setLatestMaisMilionariaDraw(clean);
+      saveStoredLatestOfficialDraw(clean);
+      setMaisMilionariaRefDraw(clean.numbers);
+      if (clean.trevos) setMaisMilionariaRefTrevos(clean.trevos);
+      setTempRefInput(clean.numbers.join(', '));
+      if (clean.trevos) setTempRefTrevosInput(clean.trevos.join(', '));
+      setSelectedCheckerContest(clean.contestNumber);
+      showToast(`Concurso #${clean.contestNumber} da +Milionária salvo com sucesso!`, 'success');
     } else {
-      setLatestOfficialDraw(updated);
-      saveStoredLatestOfficialDraw(updated);
-      setMegaRefDraw(updated.numbers);
-      setTempRefInput(updated.numbers.join(', '));
-      setSelectedCheckerContest(updated.contestNumber);
-      showToast(`Concurso #${updated.contestNumber} da Mega-Sena salvo com sucesso!`, 'success');
+      const clean = { ...updated, lottery: 'megasena' as const };
+      setLatestOfficialDraw(clean);
+      saveStoredLatestOfficialDraw(clean);
+      setMegaRefDraw(clean.numbers);
+      setTempRefInput(clean.numbers.join(', '));
+      setSelectedCheckerContest(clean.contestNumber);
+      showToast(`Concurso #${clean.contestNumber} da Mega-Sena salvo com sucesso!`, 'success');
     }
   };
 
@@ -689,10 +712,17 @@ const App: React.FC = () => {
     return analyzeGamePlausibility(deferredSelectedNumbers, currentLottery);
   }, [deferredSelectedNumbers, currentLottery]);
 
-  const extraHistoricalDrawsForQuadra = useMemo(
-    () => (activeOfficialDraw?.numbers?.length ? [activeOfficialDraw.numbers] : undefined),
-    [activeOfficialDraw]
-  );
+  const extraHistoricalDrawsForQuadra = useMemo(() => {
+    const extras: number[][] = [];
+    const synced = getSyncedExtraDraws(currentLottery);
+    for (const s of synced) {
+      if (s.numbers.length >= 6) extras.push(s.numbers);
+    }
+    if (activeOfficialDraw?.numbers?.length) {
+      extras.push(activeOfficialDraw.numbers);
+    }
+    return extras.length > 0 ? extras : undefined;
+  }, [activeOfficialDraw, currentLottery]);
 
   // Indicador em tempo real de reincidência histórica de quadras na cartela (+Milionária)
   const liveQuadraStats = useMemo(() => {

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Trophy, 
   RefreshCw, 
@@ -54,6 +54,22 @@ export const LatestOfficialDrawCard: React.FC<LatestOfficialDrawCardProps> = ({
     latestDraw.estimatedNextPrize || (isLotofacil ? "R$ 1.700.000,00" : (isMaisMilionaria ? "R$ 10.000.000,00" : "R$ 38.000.000,00"))
   );
   const [editError, setEditError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isEditing) return;
+    setEditContest(latestDraw.contestNumber.toString());
+    setEditDate(latestDraw.date);
+    setEditNextDate(
+      latestDraw.nextContestDate || computeNextOfficialDrawDate(latestDraw.date, lottery) || ''
+    );
+    setEditNumbersStr(latestDraw.numbers.join(', '));
+    setEditTrevosStr((latestDraw.trevos || [1, 2]).join(', '));
+    setEditAccumulated(latestDraw.accumulated ?? true);
+    setEditPrize(
+      latestDraw.estimatedNextPrize ||
+        (isLotofacil ? 'R$ 1.700.000,00' : isMaisMilionaria ? 'R$ 10.000.000,00' : 'R$ 38.000.000,00')
+    );
+  }, [latestDraw, lottery, isEditing, isLotofacil, isMaisMilionaria]);
 
   const rawNextContestDate =
     latestDraw.nextContestDate ||

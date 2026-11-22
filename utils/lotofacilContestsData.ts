@@ -3,6 +3,8 @@
  * Concurso 1 a 3.250+ com histórico consolidado para backtesting e estatísticas.
  */
 
+import { getSyncedExtraDraws } from './syncedDrawsStorage';
+
 export interface LotofacilDraw {
   contest: number;
   date: string;
@@ -95,16 +97,26 @@ export const LATEST_LOTOFACIL_DRAW = RECENT_LOTOFACIL_DRAWS[0];
 export const buildLotofacilDrawsListWithLatest = (
   latest?: { contestNumber: number; date: string; numbers: number[] }
 ): LotofacilDraw[] => {
-  if (!latest || !latest.numbers || latest.numbers.length < 15) return RECENT_LOTOFACIL_DRAWS;
-  const sorted = [...latest.numbers].sort((a, b) => a - b);
-  if (RECENT_LOTOFACIL_DRAWS.length > 0 && RECENT_LOTOFACIL_DRAWS[0].contest === latest.contestNumber) {
-    return [
-      { contest: latest.contestNumber, date: latest.date, numbers: sorted },
-      ...RECENT_LOTOFACIL_DRAWS.slice(1)
-    ];
+  const synced = getSyncedExtraDraws('lotofacil');
+  const byContest = new Map<number, LotofacilDraw>();
+  for (const d of RECENT_LOTOFACIL_DRAWS) {
+    byContest.set(d.contest, d);
   }
-  return [
-    { contest: latest.contestNumber, date: latest.date, numbers: sorted },
-    ...RECENT_LOTOFACIL_DRAWS.filter(d => d.contest !== latest.contestNumber)
-  ];
+  for (const s of synced) {
+    if (s.numbers.length >= 15) {
+      byContest.set(s.contest, {
+        contest: s.contest,
+        date: s.date,
+        numbers: [...s.numbers].sort((a, b) => a - b)
+      });
+    }
+  }
+  if (latest && latest.numbers && latest.numbers.length >= 15) {
+    byContest.set(latest.contestNumber, {
+      contest: latest.contestNumber,
+      date: latest.date,
+      numbers: [...latest.numbers].sort((a, b) => a - b)
+    });
+  }
+  return Array.from(byContest.values()).sort((a, b) => b.contest - a.contest);
 };

@@ -16,6 +16,7 @@
 
 import type { HistoricalScoringConfig, OfficialDrawResult, RecentHistoryWindowSize } from '../types';
 import { RECENT_OFFICIAL_DRAWS } from './megaSenaContestsData';
+import { getSyncedExtraDraws } from './syncedDrawsStorage';
 
 export const TOTAL_POSSIBLE_TERNOS = 34220; // C(60, 3)
 export const TOTAL_POSSIBLE_QUADRAS = 487635; // C(60, 4)
@@ -639,6 +640,11 @@ export function getMegaSenaHistoricalIndex(
   latestDraw?: OfficialDrawResult | null,
   extraDraws?: number[][]
 ): HistoricalTernoQuadraIndex {
+  const syncedDraws = getSyncedExtraDraws('megasena');
+  const sigSynced =
+    syncedDraws.length > 0
+      ? syncedDraws.map(d => `${d.contest}:${d.numbers.join(',')}`).join('|')
+      : 'none';
   const sigLatest =
     latestDraw && latestDraw.numbers?.length === 6
       ? `${latestDraw.contestNumber}:${[...latestDraw.numbers].sort((a, b) => a - b).join(',')}`
@@ -647,7 +653,7 @@ export function getMegaSenaHistoricalIndex(
     extraDraws && extraDraws.length > 0
       ? extraDraws.map(d => [...d].sort((a, b) => a - b).join(',')).join('|')
       : 'none';
-  const cacheKey = `${RECENT_OFFICIAL_DRAWS.length}|${sigLatest}|${sigExtras}`;
+  const cacheKey = `${RECENT_OFFICIAL_DRAWS.length}|${sigSynced}|${sigLatest}|${sigExtras}`;
 
   if (CACHED_OFFICIAL_INDEX && CACHED_OFFICIAL_INDEX_KEY === cacheKey) {
     return CACHED_OFFICIAL_INDEX;
@@ -658,6 +664,18 @@ export function getMegaSenaHistoricalIndex(
     date: d.date,
     numbers: d.numbers
   }));
+
+  const existingContests = new Set(rawList.map(d => d.contest));
+  for (const s of syncedDraws) {
+    if (s.numbers.length === 6 && !existingContests.has(s.contest)) {
+      existingContests.add(s.contest);
+      rawList.push({
+        contest: s.contest,
+        date: s.date,
+        numbers: s.numbers
+      });
+    }
+  }
 
   const index = buildHistoricalTernoQuadraIndex(rawList);
 

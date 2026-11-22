@@ -5,6 +5,7 @@
 
 import { RECENT_OFFICIAL_DRAWS, TOTAL_CONTESTS_COUNT, MegaDraw } from './megaSenaContestsData';
 import { OFFICIAL_FREQUENCY_DATA } from './megaSenaOfficialStats';
+import { getSyncedExtraDraws } from './syncedDrawsStorage';
 
 // Constantes fundamentais da cartela da Mega-Sena
 export const PRIME_NUMBERS = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59];
@@ -618,19 +619,31 @@ export const computeAllMegaSenaAnalytics = (customDraws?: MegaDraw[]) => {
  * Constrói uma lista de concursos atualizada integrando o último resultado oficial
  */
 export const buildDrawsListWithLatest = (latest?: { contestNumber: number; date: string; numbers: number[] }): MegaDraw[] => {
-  if (!latest || !latest.numbers || latest.numbers.length !== 6) return RECENT_OFFICIAL_DRAWS;
-  const sortedNumbers = [...latest.numbers].sort((a, b) => a - b);
-  
-  if (RECENT_OFFICIAL_DRAWS.length > 0 && RECENT_OFFICIAL_DRAWS[0].contest === latest.contestNumber) {
-    return [
-      { contest: latest.contestNumber, date: latest.date, numbers: sortedNumbers },
-      ...RECENT_OFFICIAL_DRAWS.slice(1)
-    ];
+  const synced = getSyncedExtraDraws('megasena');
+  const byContest = new Map<number, MegaDraw>();
+  for (const d of RECENT_OFFICIAL_DRAWS) {
+    byContest.set(d.contest, d);
   }
-  return [
-    { contest: latest.contestNumber, date: latest.date, numbers: sortedNumbers },
-    ...RECENT_OFFICIAL_DRAWS.filter(d => d.contest !== latest.contestNumber)
-  ];
+  for (const s of synced) {
+    if (s.numbers.length === 6) {
+      byContest.set(s.contest, {
+        contest: s.contest,
+        date: s.date,
+        numbers: [...s.numbers].sort((a, b) => a - b)
+      });
+    }
+  }
+  if (latest && latest.numbers && latest.numbers.length === 6) {
+    byContest.set(latest.contestNumber, {
+      contest: latest.contestNumber,
+      date: latest.date,
+      numbers: [...latest.numbers].sort((a, b) => a - b)
+    });
+  }
+  if (byContest.size === RECENT_OFFICIAL_DRAWS.length && !latest && synced.length === 0) {
+    return RECENT_OFFICIAL_DRAWS;
+  }
+  return Array.from(byContest.values()).sort((a, b) => b.contest - a.contest);
 };
 
 // Singleton em memória para acesso imediato e de alta performance
