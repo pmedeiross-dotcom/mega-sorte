@@ -190,3 +190,114 @@ export interface AIBatchResponse {
   groundingUrls?: Array<{ uri: string; title: string }>;
 }
 
+// ============================================================================
+// CONSOLIDADOR INTELIGENTE DE CARTEIRAS (2ª CAMADA DE OTIMIZAÇÃO)
+// ============================================================================
+
+export type ConsolidatorSourceId =
+  | 'hybrid_combinatorial'
+  | 'combinatorial_cover'
+  | 'ai'
+  | 'smart_rules'
+  | 'balanced'
+  | 'momentum'
+  | 'cycle_delay'
+  | 'cooccurrence'
+  | 'entropy_shannon'
+  | 'saved_bets';
+
+export type SumFilterMode = 'mandatory' | 'soft' | 'off';
+
+export type HistoricalFrequencyOrientation =
+  | 'balanced'
+  | 'prioritize_frequent'
+  | 'prioritize_infrequent'
+  | 'off';
+
+export interface ConsolidatorWeights {
+  unseenPairsPct: number;
+  unseenTriplesPct: number;
+  numberBalancePct: number;
+  duquesHistoryPct: number;
+  ternosHistoryPct: number;
+  quadrasHistoryPct: number;
+  structuralSumPct: number;
+  redundancyPenaltyPct: number;
+}
+
+export interface CandidateOriginRecord {
+  sourceStrategy: ConsolidatorSourceId;
+  generationId: string;
+  seed?: number;
+  createdAt: number;
+  originalScore?: number;
+  targetContest?: number;
+  reasoning?: string;
+}
+
+export interface ConsolidatorCandidateInput {
+  numbers: number[];
+  sourceStrategy: ConsolidatorSourceId;
+  generationId: string;
+  seed?: number;
+  createdAt?: number;
+  originalScore?: number;
+  targetContest?: number;
+  reasoning?: string;
+  stats?: Record<string, number | string | boolean>;
+}
+
+export interface ConsolidatedCandidate {
+  id: string;
+  key: string;
+  numbers: number[];
+  betSize: number;
+  sum: number;
+  evenCount: number;
+  oddCount: number;
+  origins: CandidateOriginRecord[];
+  distinctSourceStrategies: ConsolidatorSourceId[];
+  engineHitCount: number;
+  bestOriginalScore: number;
+  isRecomposed?: boolean;
+  recompositionPatterns?: string[];
+  recompositionSourceIds?: string[];
+  outsideTargetSumRange?: boolean;
+}
+
+export interface ConsolidatorScoreBreakdown {
+  unseenPairsScore: number;
+  unseenTriplesScore: number;
+  numberBalanceScore: number;
+  duquesHistoryScore: number;
+  ternosHistoryScore: number;
+  quadrasHistoryScore: number;
+  structuralSumScore: number;
+  redundancyScore: number;
+  multiEngineSecondaryBonus: number;
+  weightedTotal: number;
+}
+
+export interface ConsolidatorConfig {
+  selectedSources: ConsolidatorSourceId[];
+  candidatesPerSource: number;
+  targetPortfolioSize: number;
+  betSize: number;
+  sumFilterMode: SumFilterMode;
+  minSum: number;
+  maxSum: number;
+  enableDuquesHistory: boolean;
+  enableTernosHistory: boolean;
+  enableQuadrasHistory: boolean;
+  recentWindowSize: RecentHistoryWindowSize;
+  frequencyOrientation: HistoricalFrequencyOrientation;
+  enableRecomposition: boolean;
+  recompositionMaxCandidates?: number;
+  enableGlobalOptimization: boolean;
+  globalOptimizationIterations?: number;
+  historicalExclusionMode: HistoricalExclusionMode;
+  seed: number;
+  targetContest: number;
+  weights: ConsolidatorWeights;
+}
+

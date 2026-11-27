@@ -9,7 +9,7 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "test": "tsx scripts/verifyTernoQuadraSuite.ts"
+    "test": "tsx scripts/verifyTernoQuadraSuite.ts && tsx scripts/verifyConsolidatorSuite.ts"
   },
   "dependencies": {
     "@google/genai": "^1.34.0",

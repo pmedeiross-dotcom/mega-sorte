@@ -50,6 +50,12 @@ import {
   runThreeWayPairedBenchmark,
   ThreeWayBenchmarkReport
 } from '../utils/hybridBenchmarkEngine';
+import {
+  collectConsolidatorCandidatesSync,
+  createDefaultConsolidatorConfig,
+  generateConsolidatedPortfolio,
+  getConsolidatorSourceLabel
+} from '../utils/portfolioConsolidatorEngine';
 import { BET_COST_BY_SIZE_MEGA } from '../utils/probabilityEngine';
 import { getHistoricalDrawsForBacktest } from '../utils/backtestingEngine';
 
@@ -62,7 +68,12 @@ interface ProspectiveAuditPanelProps {
 const STORAGE_KEY = 'mega_sorte_prospective_ledger_v1';
 
 type AuditSectionTab = 'prospective' | 'benchmark3way' | 'walkforward' | 'benchmark_tq';
-type StrategyAuditChoice = 'combinatorial_cover' | 'hybrid_combinatorial' | 'combinatorial_plausible' | 'classic_dedup';
+type StrategyAuditChoice =
+  | 'combinatorial_cover'
+  | 'hybrid_combinatorial'
+  | 'combinatorial_plausible'
+  | 'classic_dedup'
+  | 'consolidator';
 
 export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
   logicOptions,
@@ -159,8 +170,44 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
 
       let optimizedGames: number[][];
       let strategyLabel: string;
+      let consolidatorMeta: ProspectiveAuditEntry['consolidatorMeta'];
 
-      if (strategyChoice === 'hybrid_combinatorial') {
+      if (strategyChoice === 'consolidator') {
+        const cfg = createDefaultConsolidatorConfig({
+          targetPortfolioSize: safeSize,
+          betSize: auditBetSize,
+          targetContest,
+          seed: commitSeed,
+          candidatesPerSource: Math.max(12, Math.ceil(safeSize / 2)),
+          globalOptimizationIterations: 120
+        });
+        const pool = collectConsolidatorCandidatesSync({
+          selectedSources: cfg.selectedSources,
+          candidatesPerSource: cfg.candidatesPerSource,
+          betSize: auditBetSize,
+          targetContest,
+          seed: commitSeed,
+          logicOptions,
+          latestDraw: latestOfficialDraw
+        });
+        const res = generateConsolidatedPortfolio({
+          candidates: pool,
+          config: cfg,
+          latestDraw: latestOfficialDraw,
+          includeGroupDetails: false
+        });
+        optimizedGames = res.gamesNumbers;
+        strategyLabel = `Consolidador Inteligente (${auditBetSize} dez. · ${cfg.selectedSources.length} motores · Seed ${commitSeed})`;
+        consolidatorMeta = {
+          sourceStrategies: cfg.selectedSources.map(getConsolidatorSourceLabel),
+          initialCandidatesCount: res.pipelineStats.initialCandidatesCount,
+          postDedupCount: res.pipelineStats.postDedupCount,
+          eliminatedBySumCount: res.pipelineStats.eliminatedBySumCount,
+          recomposedSelectedCount: res.pipelineStats.recomposedSelectedCount,
+          globalOptimizationApplied: res.globalOptimizationMetrics.applied,
+          portfolioScore: Math.round(res.portfolioOverallScore * 10) / 10
+        };
+      } else if (strategyChoice === 'hybrid_combinatorial') {
         const res = generateHybridCoveragePortfolio({
           portfolioSize: safeSize,
           betSize: auditBetSize,
@@ -197,8 +244,9 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
         strategyLabel = `Algoritmo Clássico Deduplicado (${auditBetSize} dez.)`;
       }
 
+      const effectiveCount = optimizedGames.length;
       const randRng = new SeededRng(randomSeed);
-      const randomBaselineGames = generateRandomDistinctPortfolio(safeSize, auditBetSize, 60, () => randRng.next());
+      const randomBaselineGames = generateRandomDistinctPortfolio(effectiveCount, auditBetSize, 60, () => randRng.next());
       const createdAt = Date.now();
       const commitmentHash = await computeCommitmentHash({
         targetContest,
@@ -219,10 +267,10 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
         seed: commitSeed,
         randomSeed,
         hashVersion: 2,
-        ticketCount: safeSize,
+        ticketCount: effectiveCount,
         betSize: auditBetSize,
         ticketPrice: activeTicketPrice,
-        totalCost: safeSize * activeTicketPrice,
+        totalCost: effectiveCount * activeTicketPrice,
         optimizedGames,
         randomBaselineGames,
         commitmentHash,
@@ -230,7 +278,8 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
         isSyntheticTest: false,
         optimizedCoverage: analyzePortfolioCoverage(optimizedGames, 60),
         randomCoverage: analyzePortfolioCoverage(randomBaselineGames, 60),
-        structuralMetrics: analyzePortfolioStructuralMetrics(optimizedGames)
+        structuralMetrics: analyzePortfolioStructuralMetrics(optimizedGames),
+        consolidatorMeta
       };
 
       setEntries(prev => [newEntry, ...prev]);
@@ -342,7 +391,32 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
         const usePlausibility = strategyChoice === 'combinatorial_plausible';
 
         let optimizedGames: number[][];
-        if (strategyChoice === 'hybrid_combinatorial') {
+        if (strategyChoice === 'consolidator') {
+          const cfg = createDefaultConsolidatorConfig({
+            targetPortfolioSize: safeSize,
+            betSize: auditBetSize,
+            targetContest: baseContest + i,
+            seed: iterSeed,
+            candidatesPerSource: Math.max(8, Math.ceil(safeSize / 3)),
+            selectedSources: ['hybrid_combinatorial', 'combinatorial_cover', 'balanced', 'momentum', 'entropy_shannon'],
+            globalOptimizationIterations: 60
+          });
+          const pool = collectConsolidatorCandidatesSync({
+            selectedSources: cfg.selectedSources,
+            candidatesPerSource: cfg.candidatesPerSource,
+            betSize: auditBetSize,
+            targetContest: baseContest + i,
+            seed: iterSeed,
+            logicOptions,
+            latestDraw: latestOfficialDraw
+          });
+          optimizedGames = generateConsolidatedPortfolio({
+            candidates: pool,
+            config: cfg,
+            latestDraw: latestOfficialDraw,
+            includeGroupDetails: false
+          }).gamesNumbers;
+        } else if (strategyChoice === 'hybrid_combinatorial') {
           optimizedGames = generateHybridCoveragePortfolio({
             portfolioSize: safeSize,
             betSize: auditBetSize,
@@ -366,8 +440,9 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
           });
         }
 
+        const effectiveCount = optimizedGames.length;
         const randRng = new SeededRng(iterRandSeed);
-        const randomBaselineGames = generateRandomDistinctPortfolio(safeSize, auditBetSize, 60, () => randRng.next());
+        const randomBaselineGames = generateRandomDistinctPortfolio(effectiveCount, auditBetSize, 60, () => randRng.next());
         const createdAt = Date.now() + i;
         const cNum = baseContest + i;
         const commitmentHash = await computeCommitmentHash({
@@ -390,7 +465,9 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
           targetContest: cNum,
           createdAt,
           strategyLabel:
-            strategyChoice === 'hybrid_combinatorial'
+            strategyChoice === 'consolidator'
+              ? `Consolidador Inteligente (${auditBetSize} dez. · Seed ${iterSeed})`
+              : strategyChoice === 'hybrid_combinatorial'
               ? `Estratégia Híbrida (${auditBetSize} dez. · Seed ${iterSeed})`
               : strategyChoice === 'classic_dedup'
               ? `Clássico Deduplicado (${auditBetSize} dez.)`
@@ -401,10 +478,10 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
           seed: iterSeed,
           randomSeed: iterRandSeed,
           hashVersion: 2,
-          ticketCount: safeSize,
+          ticketCount: effectiveCount,
           betSize: auditBetSize,
           ticketPrice: activeTicketPrice,
-          totalCost: safeSize * activeTicketPrice,
+          totalCost: effectiveCount * activeTicketPrice,
           optimizedGames,
           randomBaselineGames,
           commitmentHash,
@@ -840,6 +917,7 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
                 <div className="grid grid-cols-2 gap-1.5">
                   {[
                     { id: 'hybrid_combinatorial' as const, label: '🧬 Estratégia Híbrida' },
+                    { id: 'consolidator' as const, label: '🧩 Consolidador Intelig.' },
                     { id: 'combinatorial_cover' as const, label: '🛡️ Cobertura Pura' },
                     { id: 'combinatorial_plausible' as const, label: '✨ Cob. + Plausib.' },
                     { id: 'classic_dedup' as const, label: '🎯 Clássico Dedup.' }
@@ -850,7 +928,7 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
                       onClick={() => setStrategyChoice(opt.id)}
                       className={`px-2.5 py-2 rounded-xl text-[11px] font-black border text-left transition-all cursor-pointer ${
                         strategyChoice === opt.id
-                          ? opt.id === 'hybrid_combinatorial'
+                          ? opt.id === 'hybrid_combinatorial' || opt.id === 'consolidator'
                             ? 'bg-cyan-700 text-white border-cyan-700 shadow-xs'
                             : 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
                           : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -1236,6 +1314,17 @@ export const ProspectiveAuditPanel: React.FC<ProspectiveAuditPanelProps> = ({
                           </strong>
                         </div>
                       </div>
+
+                      {entry.consolidatorMeta && (
+                        <div className="px-3 py-2 rounded-xl bg-cyan-50/70 border border-cyan-200 text-[11px] text-cyan-950 flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            <strong>Consolidador:</strong> {entry.consolidatorMeta.initialCandidatesCount} gerados → {entry.consolidatorMeta.postDedupCount} únicos · Eliminados soma: {entry.consolidatorMeta.eliminatedBySumCount} · Recompostos: {entry.consolidatorMeta.recomposedSelectedCount}
+                          </span>
+                          <span className="font-bold">
+                            Motores: {entry.consolidatorMeta.sourceStrategies.join(', ')}
+                          </span>
+                        </div>
+                      )}
 
                       {isEvaluated ? (
                         <div className="bg-white rounded-2xl p-3.5 border border-emerald-200 space-y-3">

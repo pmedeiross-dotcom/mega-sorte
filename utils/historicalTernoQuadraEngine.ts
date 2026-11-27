@@ -225,10 +225,10 @@ function nChooseK(n: number, k: number): number {
   return Math.round(res);
 }
 
-const C1 = new Int32Array(60);
-const C2 = new Int32Array(60);
-const C3 = new Int32Array(60);
-const C4 = new Int32Array(60);
+export const C1 = new Int32Array(60);
+export const C2 = new Int32Array(60);
+export const C3 = new Int32Array(60);
+export const C4 = new Int32Array(60);
 
 for (let i = 0; i < 60; i++) {
   C1[i] = nChooseK(i, 1);

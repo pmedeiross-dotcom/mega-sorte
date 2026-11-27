@@ -93,6 +93,7 @@ import WheelingSimulatorView from './components/WheelingSimulatorView';
 import AICoachingPanel from './components/AICoachingPanel';
 import GameRankingPanel from './components/GameRankingPanel';
 import CacheManagerModal from './components/CacheManagerModal';
+import { SmartConsolidatorPanel } from './components/SmartConsolidatorPanel';
 import { offlineCacheManager } from './services/offlineCacheManager';
 import { 
   getStoredLatestOfficialDraw, 
@@ -259,7 +260,7 @@ const App: React.FC = () => {
     return defaults;
   });
 
-  const [generationModeTab, setGenerationModeTab] = useState<'portfolio' | 'single' | 'ai'>('portfolio');
+  const [generationModeTab, setGenerationModeTab] = useState<'portfolio' | 'single' | 'ai' | 'consolidator'>('portfolio');
   const [portfolioBatchSize, setPortfolioBatchSize] = useState<number>(10);
   const [showBoardDetails, setShowBoardDetails] = useState<boolean>(false);
   const [showLiveQuadraDetails, setShowLiveQuadraDetails] = useState<boolean>(false);
@@ -2235,6 +2236,7 @@ const App: React.FC = () => {
         </div>
 
         {activeTab === 'play' && (
+          <>
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Lado Esquerdo: Cartela Interativa e Diagnóstico */}
             <div className="lg:col-span-8 space-y-6">
@@ -3311,8 +3313,8 @@ const App: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* 3 Modos Principais Claros */}
-                  <div className="grid grid-cols-3 gap-1.5 mt-4 p-1 bg-black/20 rounded-xl">
+                  {/* 4 Modos Principais Claros */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mt-4 p-1 bg-black/20 rounded-xl">
                     <button
                       type="button"
                       onClick={() => {
@@ -3320,7 +3322,9 @@ const App: React.FC = () => {
                         setLogicOptions(prev => ({ ...prev, calculationStrategy: 'hybrid_combinatorial' }));
                       }}
                       className={`py-2 px-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
-                        generationModeTab !== 'ai' && (logicOptions.calculationStrategy || 'hybrid_combinatorial') === 'hybrid_combinatorial'
+                        generationModeTab !== 'ai' &&
+                        generationModeTab !== 'consolidator' &&
+                        (logicOptions.calculationStrategy || 'hybrid_combinatorial') === 'hybrid_combinatorial'
                           ? 'bg-white text-cyan-900 shadow-sm'
                           : 'text-white/85 hover:bg-white/10'
                       }`}
@@ -3334,7 +3338,9 @@ const App: React.FC = () => {
                         setLogicOptions(prev => ({ ...prev, calculationStrategy: 'combinatorial_cover' }));
                       }}
                       className={`py-2 px-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
-                        generationModeTab !== 'ai' && logicOptions.calculationStrategy === 'combinatorial_cover'
+                        generationModeTab !== 'ai' &&
+                        generationModeTab !== 'consolidator' &&
+                        logicOptions.calculationStrategy === 'combinatorial_cover'
                           ? 'bg-white text-slate-900 shadow-sm'
                           : 'text-white/85 hover:bg-white/10'
                       }`}
@@ -3352,6 +3358,23 @@ const App: React.FC = () => {
                     >
                       <Sparkles size={12} />
                       <span>IA Gemini</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (currentLottery !== 'megasena') {
+                          setCurrentLottery('megasena');
+                        }
+                        setGenerationModeTab('consolidator');
+                      }}
+                      className={`py-2 px-1.5 rounded-lg text-[11px] font-black transition-all cursor-pointer flex items-center justify-center space-x-1 ${
+                        generationModeTab === 'consolidator'
+                          ? 'bg-cyan-400 text-slate-950 shadow-sm'
+                          : 'text-cyan-100 hover:bg-white/10'
+                      }`}
+                    >
+                      <Layers size={12} />
+                      <span>Consolidador</span>
                     </button>
                   </div>
                 </div>
@@ -3502,7 +3525,7 @@ const App: React.FC = () => {
                   })()}
 
                   {/* 3. Modo Matemático Unificado (Quantidade 1 ou Lote) */}
-                  {generationModeTab !== 'ai' && (() => {
+                  {generationModeTab !== 'ai' && generationModeTab !== 'consolidator' && (() => {
                     const activeStrategy = logicOptions.calculationStrategy || 'hybrid_combinatorial';
                     const activeMeta = getStrategyMeta(activeStrategy);
                     const isLabStrategy = !['hybrid_combinatorial', 'combinatorial_cover'].includes(activeStrategy);
@@ -4213,10 +4236,65 @@ const App: React.FC = () => {
                       </button>
                     </div>
                   )}
+                  {/* 5. Resumo na lateral quando Consolidador Inteligente ativo */}
+                  {generationModeTab === 'consolidator' && (
+                    <div className="p-3.5 rounded-2xl bg-cyan-50/80 border border-cyan-200 space-y-2.5 text-xs text-cyan-950">
+                      <p className="font-black flex items-center gap-1.5">
+                        <Layers size={15} className="text-cyan-700" />
+                        <span>Consolidador Inteligente Ativo Abaixo</span>
+                      </p>
+                      <p className="text-[11px] leading-relaxed text-cyan-900">
+                        Selecione os motores participantes, configure a faixa de soma (padrão <strong>160–240</strong> para 6 dez.), ative recomposição e otimização global e gere uma carteira consolidada sem duplicatas preservando todas as origens.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const el = document.getElementById('smart-consolidator-workspace');
+                          el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="w-full py-2 px-3 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white font-black text-xs cursor-pointer"
+                      >
+                        Ir para Painel do Consolidador ↓
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
           </div>
+
+          {generationModeTab === 'consolidator' && currentLottery === 'megasena' && (
+            <div id="smart-consolidator-workspace" className="mt-6">
+              <SmartConsolidatorPanel
+                betCount={betCount}
+                latestOfficialDraw={latestOfficialDraw}
+                logicOptions={logicOptions}
+                savedBets={history}
+                onSaveConsolidatedGames={(games) => {
+                  const saved = saveBetsBatch(
+                    games.map(g => ({
+                      type: 'smart_rules',
+                      numbers: g.numbers,
+                      reasoning: g.reasoning
+                    }))
+                  );
+                  if (saved.length > 0) setSelectedNumbers(saved[0].numbers);
+                  showToast(
+                    `${saved.length} jogos do Consolidador Inteligente salvos no seu histórico!`,
+                    'success'
+                  );
+                }}
+                onRegisteredProspective={() => {
+                  showToast(
+                    'Carteira consolidada registrada na Auditoria Prospectiva (Comparador -> Auditoria SHA-256)!',
+                    'success'
+                  );
+                }}
+                onToast={showToast}
+              />
+            </div>
+          )}
+          </>
         )}
 
         {/* Aba: Análises Unificadas (Estatísticas Avançadas, Sequências Consecutivas & IA Coaching) */}

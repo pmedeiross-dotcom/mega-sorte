@@ -61,7 +61,12 @@ export interface ProspectiveAuditEntry {
   targetContest: number;
   createdAt: number;
   strategyLabel: string;
-  strategyKey: 'combinatorial_cover' | 'combinatorial_plausible' | 'classic_dedup' | 'hybrid_combinatorial';
+  strategyKey:
+    | 'combinatorial_cover'
+    | 'combinatorial_plausible'
+    | 'classic_dedup'
+    | 'hybrid_combinatorial'
+    | 'consolidator';
   seed?: number;
   randomSeed?: number;
   hashVersion?: 1 | 2;
@@ -77,6 +82,15 @@ export interface ProspectiveAuditEntry {
   optimizedCoverage: PortfolioCoverageMetrics;
   randomCoverage: PortfolioCoverageMetrics;
   structuralMetrics?: PortfolioStructuralMetrics;
+  consolidatorMeta?: {
+    sourceStrategies: string[];
+    initialCandidatesCount: number;
+    postDedupCount: number;
+    eliminatedBySumCount: number;
+    recomposedSelectedCount: number;
+    globalOptimizationApplied: boolean;
+    portfolioScore: number;
+  };
   officialDraw?: {
     contestNumber: number;
     date: string;
