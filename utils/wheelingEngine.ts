@@ -314,7 +314,7 @@ export function generateWheeling(
     const numberCombinations = getCombinations(sortedPool, 6);
     const trevoCombinations = getCombinations(trevoPool, 2);
     const totalTickets = numberCombinations.length * trevoCombinations.length;
-    const maxMaisMilionariaTickets = 2000;
+    const maxMaisMilionariaTickets = 500;
     if (totalTickets > maxMaisMilionariaTickets) {
       return {
         poolNumbers: sortedPool, poolSize, guarantee, games: [], trevoGames: [],
