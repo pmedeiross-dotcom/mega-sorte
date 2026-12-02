@@ -431,8 +431,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
                 testMode === 'latest'
                   ? 'bg-emerald-600 text-white border-emerald-700'
                   : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200'
-              } ${isMaisMilionaria && (!latestDraw?.trevos || latestDraw.trevos.length !== 2) ? 'opacity-40 cursor-not-allowed' : ''}
-              }`}
+              } ${isMaisMilionaria && (!latestDraw?.trevos || latestDraw.trevos.length !== 2) ? 'opacity-40 cursor-not-allowed' : ''}`}
             >
               Testar com Último Sorteio Oficial #{latestDraw?.contestNumber}
             </button>
