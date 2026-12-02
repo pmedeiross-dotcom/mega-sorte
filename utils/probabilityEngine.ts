@@ -293,7 +293,7 @@ export function calculatePortfolioProbability(
       tier5OddsOneIn: singleOddsTier5,
       tier5Probability: singleOddsTier5 ? (1 / singleOddsTier5) : 0,
       tier5EstimatedPrize: isLotofacil ? 'R$ 6,00' : 'R$ 250',
-      anyPrizeOddsOneIn: Math.round(singleAnyPrizeOdds),
+      anyPrizeOddsOneIn: +singleAnyPrizeOdds.toFixed(1),
       anyPrizeProbability: singlePrizeProbabilities.anyPrize,
       senaProbability: senaProb,
       senaOddsOneIn: singleOddsTier1,
