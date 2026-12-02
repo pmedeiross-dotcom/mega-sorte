@@ -53,8 +53,15 @@ assert(full.complete && full.covered === 28 && full.total === 28, 'auditoria rec
 const megaWheel = generateWheeling(Array.from({length:20}, (_,i)=>i+1), 'quadra_if_4', 'megasena');
 assert(megaWheel.guaranteeVerified === false, 'não declarar garantia para cobertura limitada da Mega-Sena');
 assert((megaWheel.coverageAudit?.covered || 0) <= 900 && (megaWheel.coverageAudit?.covered || 0) < 4845, 'cobertura limitada não pode ser apresentada como total');
-const millionariaWheel = generateWheeling([1,2,3,4,5,6,7,8], 'quadra_if_4', 'maismilionaria');
-assert(millionariaWheel.gamesCount === 0 && millionariaWheel.guaranteeVerified === false, '+Milionária falha de forma segura sem trevos');
+const millionariaWheelInvalid = generateWheeling([1,2,3,4,5,6,7,8], 'total', 'maismilionaria');
+assert(millionariaWheelInvalid.gamesCount === 0 && millionariaWheelInvalid.guaranteeVerified === false, '+Milionária rejeita fechamento sem pool de trevos');
+const millionariaWheel = generateWheeling([1,2,3,4,5,6,7], 'total', 'maismilionaria', [1,2,3]);
+assert(millionariaWheel.gamesCount === 21, '+Milionária gera C(7,6) x C(3,2) bilhetes');
+assert(millionariaWheel.trevoGames?.length === 21, '+Milionária associa dois trevos a cada bilhete');
+assert(millionariaWheel.coverageAudit?.complete === true && millionariaWheel.guaranteeVerified === true, '+Milionária comprova cobertura total de dezenas e trevos');
+near(millionariaWheel.economicWheelCost, 126, 0.000001, 'custo do fechamento +Milionária 7 dezenas e 3 trevos');
+const millionariaWheelTooLarge = generateWheeling(Array.from({length:12}, (_,i)=>i+1), 'total', 'maismilionaria', [1,2,3,4,5,6]);
+assert(millionariaWheelTooLarge.gamesCount === 0 && millionariaWheelTooLarge.guaranteeVerified === false, '+Milionária bloqueia fechamento excessivo na interface');
 
 const makeBet = (id: string, numbers: number[], trevos?: number[], lottery?: 'megasena' | 'lotofacil' | 'maismilionaria') => ({
   id, numbers, trevos, lottery, createdAt: 0, type: 'manual' as const,
