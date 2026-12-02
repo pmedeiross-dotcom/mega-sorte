@@ -4,7 +4,7 @@ import {
   auditCombinatorialCoverage,
   combination
 } from '../utils/lotteryMath';
-import { generateWheeling } from '../utils/wheelingEngine';
+import { generateWheeling, testWheelingAgainstDraw } from '../utils/wheelingEngine';
 import { calculatePortfolioProbability } from '../utils/probabilityEngine';
 import { Bet } from '../types';
 
@@ -60,6 +60,18 @@ assert(millionariaWheel.gamesCount === 21, '+Milionária gera C(7,6) x C(3,2) bi
 assert(millionariaWheel.trevoGames?.length === 21, '+Milionária associa dois trevos a cada bilhete');
 assert(millionariaWheel.coverageAudit?.complete === true && millionariaWheel.guaranteeVerified === true, '+Milionária comprova cobertura total de dezenas e trevos');
 near(millionariaWheel.economicWheelCost, 126, 0.000001, 'custo do fechamento +Milionária 7 dezenas e 3 trevos');
+const millionariaJackpotTest = testWheelingAgainstDraw(
+  millionariaWheel.games, [1,2,3,4,5,6], 'maismilionaria', millionariaWheel.trevoGames, [1,2]
+);
+assert(millionariaJackpotTest.maisMilionariaPrizeCounts?.[0] === 1, 'teste +Milionária identifica Faixa 1 (6+2)');
+const millionariaTier2Test = testWheelingAgainstDraw(
+  millionariaWheel.games, [1,2,3,4,5,6], 'maismilionaria', millionariaWheel.trevoGames, [4,5]
+);
+assert(millionariaTier2Test.maisMilionariaPrizeCounts?.[1] === 1, 'teste +Milionária identifica Faixa 2 (6+0)');
+const millionariaTier3Test = testWheelingAgainstDraw(
+  millionariaWheel.games, [1,2,3,4,5,8], 'maismilionaria', millionariaWheel.trevoGames, [1,2]
+);
+assert(millionariaTier3Test.maisMilionariaPrizeCounts?.[2] === 1, 'teste +Milionária identifica Faixa 3 (5+2)');
 const millionariaWheelTooLarge = generateWheeling(Array.from({length:12}, (_,i)=>i+1), 'total', 'maismilionaria', [1,2,3,4,5,6]);
 assert(millionariaWheelTooLarge.gamesCount === 0 && millionariaWheelTooLarge.guaranteeVerified === false, '+Milionária bloqueia fechamento excessivo na interface');
 
