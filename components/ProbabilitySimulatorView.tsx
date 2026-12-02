@@ -421,7 +421,7 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
             </div>
 
             <div className="mt-4">
-              <span className="text-[11px] font-bold text-slate-500 block">Probabilidade Real no Próximo Sorteio</span>
+              <span className="text-[11px] font-bold text-slate-500 block">Probabilidade da faixa principal (cálculo exato)</span>
               <p className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight mt-0.5">
                 1 em {stats.tier1OddsOneIn.toLocaleString('pt-BR')}
               </p>
@@ -468,7 +468,7 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
             </div>
 
             <div className="mt-4">
-              <span className="text-[11px] font-bold text-slate-500 block">Probabilidade Real no Próximo Sorteio</span>
+              <span className="text-[11px] font-bold text-slate-500 block">{stats.uniqueCombinations > 1 ? 'Estimativa para a carteira (Poisson)' : 'Probabilidade exata'}</span>
               <p className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight mt-0.5">
                 1 em {stats.tier2OddsOneIn.toLocaleString('pt-BR')}
               </p>
@@ -513,7 +513,7 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
             </div>
 
             <div className="mt-4">
-              <span className="text-[11px] font-bold text-slate-500 block">Probabilidade Real no Próximo Sorteio</span>
+              <span className="text-[11px] font-bold text-slate-500 block">{stats.uniqueCombinations > 1 ? 'Estimativa para a carteira (Poisson)' : 'Probabilidade exata'}</span>
               <p className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight mt-0.5">
                 1 em {stats.tier3OddsOneIn.toLocaleString('pt-BR')}
               </p>
@@ -578,6 +578,28 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
           </div>
         )}
       </div>
+
+      {isMaisMilionaria && stats.prizeTiers.length > 3 && (
+        <div className="bg-white rounded-3xl p-5 sm:p-7 border border-amber-200 shadow-sm space-y-4">
+          <div>
+            <h3 className="text-base font-black text-slate-900">Demais faixas da +Milionária</h3>
+            <p className="text-xs text-slate-500">
+              As três primeiras faixas estão destacadas acima. Aqui estão as faixas 4 a 10.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {stats.prizeTiers.slice(3).map(tier => (
+              <div key={tier.name} className="rounded-2xl border border-amber-100 bg-amber-50/40 p-3">
+                <p className="text-xs font-black text-slate-800">{tier.name}</p>
+                <p className="mt-2 text-lg font-black text-slate-900">
+                  {tier.oddsOneIn > 0 ? `1 em ${tier.oddsOneIn.toLocaleString('pt-BR')}` : 'Não disponível'}
+                </p>
+                <p className="text-[11px] font-semibold text-amber-800">{(tier.probability * 100).toFixed(6)}%</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* TESTE COM O ÚLTIMO SORTEIO OFICIAL DA MODALIDADE */}
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200/80 shadow-sm space-y-6">
