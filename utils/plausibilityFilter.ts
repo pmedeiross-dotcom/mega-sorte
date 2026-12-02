@@ -40,7 +40,7 @@ export interface PlausibilityAnalysis {
 }
 
 /**
- * Avalia se um jogo pertence ao Cluster de Alta Plausibilidade Histórica
+ * Calcula um índice descritivo de conformidade com padrões históricos, sem valor preditivo.
  */
 export function analyzeGamePlausibility(
   numbers: number[],
@@ -442,7 +442,8 @@ export function analyzeGamePlausibility(
 }
 
 /**
- * Filtro rígido para descarte de jogos anômalos
+ * Compatibilidade legada: retorna se o jogo atende ao limite do índice histórico.
+ * Não deve ser interpretado como teste de probabilidade ou de chance de prêmio.
  */
 export function isGamePlausible(numbers: number[], lottery: LotteryType = 'megasena'): boolean {
   const analysis = analyzeGamePlausibility(numbers, lottery);
