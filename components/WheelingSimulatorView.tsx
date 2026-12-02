@@ -306,10 +306,10 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
         <div>
           <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
             <ShieldCheck size={18} className="text-emerald-600" />
-            <span>2. Selecione a Garantia Matemática Desejada</span>
+            <span>{isMaisMilionaria ? '3. Selecione o Fechamento Total' : '2. Selecione a Estratégia de Cobertura'}</span>
           </h3>
           <p className="text-xs text-slate-500">
-            Quanto mais econômica a garantia, menos bilhetes você precisará registrar.
+            {isMaisMilionaria ? 'O fechamento total combina todas as seleções possíveis de 6 dezenas e 2 trevos.' : 'A cobertura só é garantida quando a auditoria comprova 100% dos subconjuntos-alvo.'}
           </p>
         </div>
 
