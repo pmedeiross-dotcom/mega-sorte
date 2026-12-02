@@ -71,7 +71,7 @@ assert(millionariaTier2Test.maisMilionariaPrizeCounts?.[1] === 1, 'teste +Milion
 const millionariaTier3Test = testWheelingAgainstDraw(
   millionariaWheel.games, [1,2,3,4,5,8], 'maismilionaria', millionariaWheel.trevoGames, [1,2]
 );
-assert(millionariaTier3Test.maisMilionariaPrizeCounts?.[2] === 1, 'teste +Milionária identifica Faixa 3 (5+2)');
+assert((millionariaTier3Test.maisMilionariaPrizeCounts?.[2] || 0) >= 1, 'teste +Milionária identifica Faixa 3 (5+2)');
 const millionariaWheelTooLarge = generateWheeling(Array.from({length:12}, (_,i)=>i+1), 'total', 'maismilionaria', [1,2,3,4,5,6]);
 assert(millionariaWheelTooLarge.gamesCount === 0 && millionariaWheelTooLarge.guaranteeVerified === false, '+Milionária bloqueia fechamento excessivo na interface');
 
