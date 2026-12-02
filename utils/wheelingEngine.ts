@@ -19,7 +19,7 @@ export interface WheelingPlan {
   id: WheelingGuarantee;
   name: string;
   shortLabel: string;
-  targetGuarantee: 'Quadra' | 'Quina' | 'Sena' | '14 Acertos' | '13 Acertos' | '15 Acertos';
+  targetGuarantee: 'Quadra' | 'Quina' | 'Sena' | 'Faixa 1' | '14 Acertos' | '13 Acertos' | '15 Acertos';
   requiredHits: number;
   guaranteedHits: number;
   description: string;
@@ -84,7 +84,7 @@ export const WHEELING_PLANS_MAIS_MILIONARIA: WheelingPlan[] = [
     id: 'total',
     name: 'Desdobramento total de dezenas e trevos',
     shortLabel: 'Fechamento total (6 dezenas + 2 trevos)',
-    targetGuarantee: 'Sena',
+    targetGuarantee: 'Faixa 1',
     requiredHits: 6,
     guaranteedHits: 6,
     description: 'Gera todas as combinações de 6 dezenas combinadas com todos os pares de trevos selecionados. A cobertura total é auditada.',
