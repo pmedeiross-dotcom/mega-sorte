@@ -393,11 +393,11 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
                 <strong>O Macro-Estado &quot;6 números consecutivos seguidos&quot;:</strong> Contém apenas <strong>55 combinações</strong> em mais de 50 milhões (0,000109%). Essa classe é rara no conjunto de todos os resultados possíveis, mas cada bilhete individual continua com a mesma chance que qualquer outro.
               </li>
               <li>
-                <strong>O Macro-Estado &quot;Cluster de Máxima Densidade&quot; (Soma entre {isLotofacil ? '180 e 220' : isMaisMilionaria ? '120 e 185' : '160 e 240'}, no máximo 1 dupla consecutiva, paridade equilibrada):</strong> Contém <strong>mais de 82%</strong> de todos os concursos reais sorteados na história da Caixa Econômica Federal.
+                <strong>Classes de padrões históricos:</strong> podem conter proporções diferentes do espaço amostral. Isso descreve quantos resultados pertencem a cada classe, não cria vantagem para um bilhete individual.
               </li>
             </ul>
             <p className="text-indigo-200 font-medium">
-              O Mega Sorte implementa um <strong>Filtro de Plausibilidade Ativo</strong> no gerador para centralizar suas apostas exclusivamente dentro desse Cluster Central, descartando automaticamente padrões de cauda extrema.
+              O filtro do gerador é uma preferência de formato baseada no histórico. Ele não prevê o próximo resultado nem aumenta a chance matemática de uma aposta. Use-o apenas se quiser priorizar esse tipo de padrão.
             </p>
           </div>
         )}
