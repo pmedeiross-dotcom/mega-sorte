@@ -9,7 +9,7 @@
     "start": "node server.ts",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "test": "tsx scripts/verifyTernoQuadraSuite.ts && tsx scripts/verifyConsolidatorSuite.ts"
+    "test": "tsx scripts/verifyTernoQuadraSuite.ts && tsx scripts/verifyConsolidatorSuite.ts && tsx scripts/verifyMathCore.ts"
   },
   "dependencies": {
     "@google/genai": "^1.34.0",
@@ -27,6 +27,7 @@
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.0.0",
     "typescript": "~5.8.2",
-    "vite": "^6.2.0"
+    "vite": "^6.2.0",
+    "tsx": "^4.20.6"
   }
 }

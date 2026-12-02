@@ -11,6 +11,7 @@ import {
   testWheelingAgainstDraw, 
   WHEELING_PLANS, 
   WHEELING_PLANS_LOTOFACIL,
+  WHEELING_PLANS_MAIS_MILIONARIA,
   WheelingGuarantee, 
   WheelingResult 
 } from '../utils/wheelingEngine';
@@ -21,7 +22,7 @@ import { TOP_10_MAIS_MILIONARIA } from '../utils/maisMilionariaOfficialStats';
 interface WheelingSimulatorViewProps {
   latestDraw?: OfficialDrawResult;
   lottery?: LotteryType;
-  onSaveBatchBets?: (games: number[][], reason: string) => void;
+  onSaveBatchBets?: (games: Array<{ numbers: number[]; trevos?: number[] }>, reason: string) => void;
 }
 
 function getDefaultPoolForLottery(lotteryType: LotteryType): number[] {
@@ -43,22 +44,26 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
   const isMaisMilionaria = activeLottery === 'maismilionaria';
   const isLotofacil = activeLottery === 'lotofacil';
   const maxLimit = isLotofacil ? 25 : (isMaisMilionaria ? 50 : 60);
-  const minPoolSize = isLotofacil ? 16 : 7;
-  const maxPoolSize = isLotofacil ? 22 : 16;
-  const plans = isLotofacil ? WHEELING_PLANS_LOTOFACIL : WHEELING_PLANS;
+  const minPoolSize = isLotofacil ? 16 : (isMaisMilionaria ? 6 : 7);
+  const maxPoolSize = isLotofacil ? 22 : (isMaisMilionaria ? 12 : 16);
+  const plans = isLotofacil ? WHEELING_PLANS_LOTOFACIL : (isMaisMilionaria ? WHEELING_PLANS_MAIS_MILIONARIA : WHEELING_PLANS);
 
   // Dezenas selecionadas para o fechamento
   const [selectedPool, setSelectedPool] = useState<number[]>(() => getDefaultPoolForLottery(activeLottery));
+  const [selectedTrevoPool, setSelectedTrevoPool] = useState<number[]>([1, 2]);
   const [guarantee, setGuarantee] = useState<WheelingGuarantee>('quadra_if_6');
   const [testMode, setTestMode] = useState<'latest' | 'custom' | null>(null);
   const [customTestInput, setCustomTestInput] = useState('');
+  const [customTrevoTestInput, setCustomTrevoTestInput] = useState('');
 
   // Reset limpo do pool e garantia ao trocar de loteria
   useEffect(() => {
     setSelectedPool(getDefaultPoolForLottery(activeLottery));
+    setSelectedTrevoPool([1, 2]);
     setTestMode(null);
     setCustomTestInput('');
-    const currentPlans = activeLottery === 'lotofacil' ? WHEELING_PLANS_LOTOFACIL : WHEELING_PLANS;
+    setCustomTrevoTestInput('');
+    const currentPlans = activeLottery === 'lotofacil' ? WHEELING_PLANS_LOTOFACIL : (activeLottery === 'maismilionaria' ? WHEELING_PLANS_MAIS_MILIONARIA : WHEELING_PLANS);
     if (!currentPlans.some(p => p.id === guarantee)) {
       setGuarantee(currentPlans[0].id);
     }
@@ -66,8 +71,8 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
 
   // Geração do fechamento combinatorial
   const wheelResult: WheelingResult = useMemo(() => {
-    return generateWheeling(selectedPool, guarantee, activeLottery);
-  }, [selectedPool, guarantee, activeLottery]);
+    return generateWheeling(selectedPool, guarantee, activeLottery, selectedTrevoPool);
+  }, [selectedPool, guarantee, activeLottery, selectedTrevoPool]);
 
   // Alterna número no pool
   const toggleNumber = (num: number) => {
@@ -111,31 +116,49 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
     return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
   };
 
-  // Teste de Desempenho do Fechamento
+  // Teste de desempenho do fechamento, incluindo as duas dimensões da +Milionária.
   const testOutcome = useMemo(() => {
     if (!testMode) return null;
     let drawn: number[] = [];
+    let drawnTrevos: number[] = [];
 
     const expectedMin = isLotofacil ? 15 : 6;
     if (testMode === 'latest') {
-      if (!latestDraw?.numbers || latestDraw.numbers.length < expectedMin) return null;
+      if (!latestDraw?.numbers || latestDraw.numbers.length !== expectedMin || new Set(latestDraw.numbers).size !== expectedMin) return null;
       drawn = latestDraw.numbers;
+      drawnTrevos = latestDraw.trevos || [];
+      if (isMaisMilionaria && (drawnTrevos.length !== 2 || new Set(drawnTrevos).size !== 2)) return null;
     } else if (testMode === 'custom') {
       drawn = customTestInput
-        .split(/[\s,;-]+/)
+        .split(/[\\s,;-]+/)
         .map(s => parseInt(s.trim(), 10))
         .filter(n => !isNaN(n) && n >= 1 && n <= maxLimit);
-      if (drawn.length < expectedMin) return null;
+      drawn = [...new Set(drawn)];
+      if (drawn.length !== expectedMin) return null;
+      if (isMaisMilionaria) {
+        drawnTrevos = customTrevoTestInput
+          .split(/[\\s,;-]+/)
+          .map(s => parseInt(s.trim(), 10))
+          .filter(n => !isNaN(n) && n >= 1 && n <= 6);
+        drawnTrevos = [...new Set(drawnTrevos)];
+        if (drawnTrevos.length !== 2) return null;
+      }
     }
 
-    return testWheelingAgainstDraw(wheelResult.games, drawn, activeLottery);
-  }, [testMode, customTestInput, latestDraw, wheelResult.games, maxLimit, activeLottery, isLotofacil]);
+    return testWheelingAgainstDraw(
+      wheelResult.games, drawn, activeLottery, wheelResult.trevoGames || [], drawnTrevos
+    );
+  }, [testMode, customTestInput, customTrevoTestInput, latestDraw, wheelResult.games, wheelResult.trevoGames, maxLimit, activeLottery, isLotofacil, isMaisMilionaria]);
 
   const handleSaveAllGames = () => {
     if (!onSaveBatchBets || wheelResult.games.length === 0) return;
+    const tickets = wheelResult.games.map((numbers, index) => ({
+      numbers,
+      trevos: isMaisMilionaria ? wheelResult.trevoGames?.[index] : undefined
+    }));
     onSaveBatchBets(
-      wheelResult.games,
-      `Fechamento Econômico (${selectedPool.length} dezenas): ${plans.find(p => p.id === guarantee)?.name}`
+      tickets,
+      `Fechamento (${selectedPool.length} dezenas${isMaisMilionaria ? ` e ${selectedTrevoPool.length} trevos` : ''}): ${plans.find(p => p.id === guarantee)?.name}`
     );
   };
 
@@ -159,10 +182,10 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
                   ? 'bg-amber-500/20 text-amber-300 border-amber-400/30' 
                   : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
               }`}>
-                Matrizes de Cobertura Reduzida
+                {isMaisMilionaria ? 'Fechamento Combinatório Completo' : 'Matrizes de Cobertura Reduzida'}
               </span>
               <span className="text-xs text-slate-300">
-                Economia de até 98% vs Aposta Caixa
+                Cobertura combinatória auditada
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-black text-white mt-1 tracking-tight flex items-center gap-2">
@@ -171,8 +194,10 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
             </h2>
             <p className="text-xs text-slate-300 max-w-2xl mt-1 leading-relaxed">
               {isLotofacil
-                ? 'Jogue com grupos de 16 a 22 dezenas na Lotofácil pagando apenas uma fração do preço oficial da Caixa, com garantia matemática comprovada de 13 ou 14 acertos.'
-                : 'Jogue com mais dezenas (7 a 16 números) pagando apenas uma fração do preço oficial da Caixa, com garantia matemática comprovada de Quadra ou Quina.'}
+                ? 'Monte grupos de dezenas e confira a cobertura real de cada fechamento antes de considerar qualquer garantia.'
+                : isMaisMilionaria
+                  ? 'A auditoria de fechamentos da +Milionária está suspensa até que o gerador combine dezenas e trevos no mesmo bilhete.'
+                  : 'Monte grupos de dezenas e confira a cobertura real de cada fechamento antes de considerar qualquer garantia.'}
             </p>
           </div>
 
@@ -189,6 +214,20 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
           </div>
         </div>
       </div>
+
+      {wheelResult.guaranteeMessage && (
+        <div className={`rounded-2xl border p-4 text-sm ${wheelResult.guaranteeVerified ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
+          <p className="font-black">
+            {wheelResult.guaranteeVerified ? 'Cobertura matemática comprovada' : 'Atenção: garantia não comprovada'}
+          </p>
+          <p className="mt-1">{wheelResult.guaranteeMessage}</p>
+          {wheelResult.coverageAudit && (
+            <p className="mt-1 text-xs">
+              Subconjuntos cobertos: {wheelResult.coverageAudit.covered.toLocaleString('pt-BR')} de {wheelResult.coverageAudit.total.toLocaleString('pt-BR')} ({wheelResult.coverageAudit.percentage.toFixed(2)}%)
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Cartela Interativa de Seleção das Dezenas do Fechamento */}
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200 shadow-sm space-y-4">
@@ -251,15 +290,42 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
         </div>
       </div>
 
+      {isMaisMilionaria && (
+        <div className="bg-white rounded-3xl p-5 sm:p-7 border border-amber-200 shadow-sm space-y-4">
+          <div>
+            <h3 className="text-base font-black text-slate-900">2. Escolha o Grupo de Trevos ({selectedTrevoPool.length} selecionados)</h3>
+            <p className="text-xs text-slate-500">Selecione de 2 a 6 trevos. O fechamento combina cada par selecionado com cada grupo de 6 dezenas.</p>
+          </div>
+          <div className="grid grid-cols-6 gap-2">
+            {Array.from({ length: 6 }, (_, index) => index + 1).map(trevo => {
+              const selected = selectedTrevoPool.includes(trevo);
+              return (
+                <button
+                  key={trevo}
+                  onClick={() => setSelectedTrevoPool(current =>
+                    selected
+                      ? (current.length > 2 ? current.filter(value => value !== trevo) : current)
+                      : (current.length < 6 ? [...current, trevo].sort((a, b) => a - b) : current)
+                  )}
+                  className={`h-11 rounded-xl border font-black text-sm transition-all ${selected ? 'bg-amber-500 border-amber-600 text-slate-950' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-amber-50'}`}
+                >
+                  {trevo.toString().padStart(2, '0')}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* 2. Seleção da Garantia Matemática */}
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200 shadow-sm space-y-4">
         <div>
           <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
             <ShieldCheck size={18} className="text-emerald-600" />
-            <span>2. Selecione a Garantia Matemática Desejada</span>
+            <span>{isMaisMilionaria ? '3. Selecione o Fechamento Total' : '2. Selecione a Estratégia de Cobertura'}</span>
           </h3>
           <p className="text-xs text-slate-500">
-            Quanto mais econômica a garantia, menos bilhetes você precisará registrar.
+            {isMaisMilionaria ? 'O fechamento total combina todas as seleções possíveis de 6 dezenas e 2 trevos.' : 'A cobertura só é garantida quando a auditoria comprova 100% dos subconjuntos-alvo.'}
           </p>
         </div>
 
@@ -285,7 +351,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
                 )}
                 <div>
                   <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-md ${
-                    plan.targetGuarantee === 'Sena' ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'
+                    plan.targetGuarantee === 'Sena' || plan.targetGuarantee === 'Faixa 1' ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'
                   }`}>
                     Garante {plan.targetGuarantee}
                   </span>
@@ -303,7 +369,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-700/80 pb-4">
           <div>
             <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
-              Economia Financeira Comprovada
+              Comparativo de custos
             </span>
             <h3 className="text-lg sm:text-xl font-black text-white mt-0.5">
               Fechamento Econômico ({wheelResult.gamesCount} Jogos) vs Aposta Múltipla Caixa
@@ -323,22 +389,22 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block">Aposta Múltipla Oficial Caixa</span>
+            <span className="text-[10px] uppercase font-bold text-slate-400 block">Custo do desdobramento integral</span>
             <span className="text-xl font-black text-rose-400">{formatBRL(wheelResult.officialMultipleCost)}</span>
             <span className="text-[10px] text-slate-400 block">Exige bilhete único especial da Caixa</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-white/10 border border-emerald-500/30 space-y-1">
-            <span className="text-[10px] uppercase font-bold text-emerald-300 block">Fechamento Inteligente Reduzido</span>
+            <span className="text-[10px] uppercase font-bold text-emerald-300 block">Bilhetes gerados</span>
             <span className="text-xl font-black text-emerald-400">{formatBRL(wheelResult.economicWheelCost)}</span>
-            <span className="text-[10px] text-emerald-200 block">{wheelResult.gamesCount} apostas simples de {isLotofacil ? '15' : '6'} dezenas</span>
+            <span className="text-[10px] text-emerald-200 block">{wheelResult.gamesCount} apostas simples de {isLotofacil ? '15' : '6'} dezenas{isMaisMilionaria ? ' + 2 trevos' : ''}</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 space-y-1">
-            <span className="text-[10px] uppercase font-bold text-amber-300 block">Você Economiza:</span>
+            <span className="text-[10px] uppercase font-bold text-amber-300 block">Diferença de custo:</span>
             <span className="text-2xl font-black text-white">{formatBRL(wheelResult.savingsAmount)}</span>
             <span className="text-xs font-bold text-emerald-300 block">
-              Economia de {wheelResult.savingsPercent}% no seu bolso!
+              Diferença de {wheelResult.savingsPercent}% em relação ao desdobramento integral. Não representa cobertura equivalente.
             </span>
           </div>
         </div>
@@ -350,7 +416,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
           <div>
             <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
               <Play size={18} className={isLotofacil ? 'text-purple-600' : 'text-emerald-600'} />
-              <span>3. Testar Desempenho do Fechamento</span>
+              <span>{isMaisMilionaria ? '4.' : '3.'} Testar Desempenho do Fechamento</span>
             </h3>
             <p className="text-xs text-slate-500">
               Confira quantos acertos este fechamento teria conquistado contra o último concurso ou um sorteio personalizado.
@@ -359,12 +425,13 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
 
           <div className="flex items-center gap-2">
             <button
+              disabled={isMaisMilionaria && (!latestDraw?.trevos || latestDraw.trevos.length !== 2)}
               onClick={() => setTestMode(testMode === 'latest' ? null : 'latest')}
               className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-colors cursor-pointer border ${
                 testMode === 'latest'
                   ? 'bg-emerald-600 text-white border-emerald-700'
                   : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200'
-              }`}
+              } ${isMaisMilionaria && (!latestDraw?.trevos || latestDraw.trevos.length !== 2) ? 'opacity-40 cursor-not-allowed' : ''}`}
             >
               Testar com Último Sorteio Oficial #{latestDraw?.contestNumber}
             </button>
@@ -376,9 +443,12 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
                   : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200'
               }`}
             >
-              Informar {isLotofacil ? '15' : '6'} Dezenas
+              {isMaisMilionaria ? 'Informar 6 Dezenas + 2 Trevos' : `Informar ${isLotofacil ? '15' : '6'} Dezenas`}
             </button>
           </div>
+          {isMaisMilionaria && (!latestDraw?.trevos || latestDraw.trevos.length !== 2) && (
+            <p className="text-[10px] text-amber-700">O último concurso ainda não contém os dois trevos no registro. Use o teste personalizado ou atualize o resultado oficial.</p>
+          )}
         </div>
 
         {testMode === 'custom' && (
@@ -391,6 +461,18 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
             <span className="text-[10px] text-slate-400">Informe {isLotofacil ? '15' : '6'} dezenas para simular</span>
+            {isMaisMilionaria && (
+              <>
+                <input
+                  type="text"
+                  value={customTrevoTestInput}
+                  onChange={e => setCustomTrevoTestInput(e.target.value)}
+                  placeholder="Trevos sorteados: ex. 02, 05"
+                  className="w-full bg-amber-50 border border-amber-300 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <span className="text-[10px] text-slate-400">Informe também os 2 trevos sorteados (1 a 6)</span>
+              </>
+            )}
           </div>
         )}
 
@@ -405,27 +487,45 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-              <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '15 Acertos' : 'Senas (6)'}</span>
-                <span className="text-lg font-black text-amber-600 block">{testOutcome.senaCount}</span>
+            {isMaisMilionaria ? (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
+                {[
+                  '6 dezenas + 2 trevos', '6 dezenas + 1/0 trevo',
+                  '5 dezenas + 2 trevos', '5 dezenas + 1/0 trevo',
+                  '4 dezenas + 2 trevos', '4 dezenas + 1/0 trevo',
+                  '3 dezenas + 2 trevos', '3 dezenas + 1 trevo',
+                  '2 dezenas + 2 trevos', '2 dezenas + 1 trevo'
+                ].map((label, index) => (
+                  <div key={label} className="p-2.5 rounded-xl bg-white border border-slate-200">
+                    <span className="text-[10px] uppercase font-bold text-slate-500">{label}</span>
+                    <span className="text-lg font-black text-amber-600 block">{testOutcome.maisMilionariaPrizeCounts?.[index] || 0}</span>
+                  </div>
+                ))}
               </div>
-              <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '14 Acertos' : 'Quinas (5)'}</span>
-                <span className="text-lg font-black text-emerald-600 block">{testOutcome.quinaCount}</span>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '15 Acertos' : 'Senas (6)'}</span>
+                  <span className="text-lg font-black text-amber-600 block">{testOutcome.senaCount}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '14 Acertos' : 'Quinas (5)'}</span>
+                  <span className="text-lg font-black text-emerald-600 block">{testOutcome.quinaCount}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '13 Acertos' : 'Quadras (4)'}</span>
+                  <span className="text-lg font-black text-teal-600 block">{testOutcome.quadraCount}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '12/11 Acertos' : 'Ternos (3)'}</span>
+                  <span className="text-lg font-black text-slate-700 block">{testOutcome.ternoCount + (testOutcome.elevenCount || 0)}</span>
+                </div>
               </div>
-              <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '13 Acertos' : 'Quadras (4)'}</span>
-                <span className="text-lg font-black text-teal-600 block">{testOutcome.quadraCount}</span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '12/11 Acertos' : 'Ternos (3)'}</span>
-                <span className="text-lg font-black text-slate-700 block">{testOutcome.ternoCount + (testOutcome.elevenCount || 0)}</span>
-              </div>
-            </div>
+            )}
           </div>
         )}
       </div>
+
 
       {/* 5. Lista de Bilhetes Gerados pelo Fechamento */}
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200 shadow-sm space-y-4">
@@ -454,6 +554,11 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
                     className="w-7 h-7 rounded-lg bg-white border border-slate-300 text-slate-900 font-mono font-black text-xs flex items-center justify-center shadow-2xs"
                   >
                     {num.toString().padStart(2, '0')}
+                  </span>
+                ))}
+                {isMaisMilionaria && wheelResult.trevoGames?.[idx]?.map(trevo => (
+                  <span key={`trevo-${trevo}`} className="w-7 h-7 rounded-lg bg-amber-100 border border-amber-300 text-amber-950 font-mono font-black text-xs flex items-center justify-center shadow-2xs">
+                    T{trevo}
                   </span>
                 ))}
               </div>

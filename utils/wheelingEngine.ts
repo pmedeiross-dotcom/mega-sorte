@@ -4,7 +4,8 @@
  * para Mega-Sena, +Milionária e Lotofácil.
  */
 
-import { combinations } from './probabilityEngine';
+import { combinations, OFFICIAL_TICKET_PRICE_MEGA_SENA, OFFICIAL_TICKET_PRICE_LOTOFACIL, OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA } from './probabilityEngine';
+import { auditCombinatorialCoverage, CoverageAudit } from './lotteryMath';
 import { LotteryType } from '../types';
 
 export type WheelingGuarantee = 
@@ -18,7 +19,7 @@ export interface WheelingPlan {
   id: WheelingGuarantee;
   name: string;
   shortLabel: string;
-  targetGuarantee: 'Quadra' | 'Quina' | 'Sena' | '14 Acertos' | '13 Acertos' | '15 Acertos';
+  targetGuarantee: 'Quadra' | 'Quina' | 'Sena' | 'Faixa 1' | '14 Acertos' | '13 Acertos' | '15 Acertos';
   requiredHits: number;
   guaranteedHits: number;
   description: string;
@@ -28,42 +29,42 @@ export interface WheelingPlan {
 export const WHEELING_PLANS_MEGA: WheelingPlan[] = [
   {
     id: 'quadra_if_6',
-    name: 'Fechamento Super Econômico (Quadra se acertar 6)',
-    shortLabel: 'Garante Quadra (6 acertos)',
+    name: 'Cobertura de Quadra (condição: 6 dezenas no pool)',
+    shortLabel: 'Meta: Quadra (6 no pool)',
     targetGuarantee: 'Quadra',
     requiredHits: 6,
     guaranteedHits: 4,
-    description: 'Menor investimento possível. Se as 6 dezenas sorteadas estiverem entre as suas escolhidas, garante 100% pelo menos uma Quadra.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 4 dezenas. A garantia só existe se a auditoria confirmar 100% de cobertura.',
     recommended: true
   },
   {
     id: 'quadra_if_4',
-    name: 'Fechamento Robusto de Quadra (Quadra se acertar 4)',
-    shortLabel: 'Garante Quadra (4 acertos)',
+    name: 'Cobertura de Quadra (condição: 4 dezenas no pool)',
+    shortLabel: 'Meta: Quadra (4 no pool)',
     targetGuarantee: 'Quadra',
     requiredHits: 4,
     guaranteedHits: 4,
-    description: 'Basta acertar 4 dezenas dentre as escolhidas para ter Quadra garantida.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 4 dezenas do pool. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
     id: 'quina_if_6',
-    name: 'Fechamento Equilibrado de Quina (Quina se acertar 6)',
-    shortLabel: 'Garante Quina (6 acertos)',
+    name: 'Cobertura de Quina (condição: 6 dezenas no pool)',
+    shortLabel: 'Meta: Quina (6 no pool)',
     targetGuarantee: 'Quina',
     requiredHits: 6,
     guaranteedHits: 5,
-    description: 'Se as 6 sorteadas estiverem no seu grupo, garante matematicamente pelo menos uma Quina e múltiplas Quadras.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 5 dezenas. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
     id: 'quina_if_5',
-    name: 'Fechamento Blindado de Quina (Quina se acertar 5)',
-    shortLabel: 'Garante Quina (5 acertos)',
+    name: 'Cobertura de Quina (condição: 5 dezenas no pool)',
+    shortLabel: 'Meta: Quina (5 no pool)',
     targetGuarantee: 'Quina',
     requiredHits: 5,
     guaranteedHits: 5,
-    description: 'Basta acertar 5 das dezenas do grupo para garantir 100% Quina.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 5 dezenas do pool. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
@@ -78,35 +79,48 @@ export const WHEELING_PLANS_MEGA: WheelingPlan[] = [
   }
 ];
 
+export const WHEELING_PLANS_MAIS_MILIONARIA: WheelingPlan[] = [
+  {
+    id: 'total',
+    name: 'Desdobramento total de dezenas e trevos',
+    shortLabel: 'Fechamento total (6 dezenas + 2 trevos)',
+    targetGuarantee: 'Faixa 1',
+    requiredHits: 6,
+    guaranteedHits: 6,
+    description: 'Gera todas as combinações de 6 dezenas combinadas com todos os pares de trevos selecionados. A cobertura total é auditada.',
+    recommended: true
+  }
+];
+
 export const WHEELING_PLANS_LOTOFACIL: WheelingPlan[] = [
   {
     id: 'quadra_if_6',
-    name: 'Fechamento Econômico Lotofácil (14 se acertar 15)',
-    shortLabel: 'Garante 14 (15 acertos)',
+    name: 'Cobertura de 14 pontos (condição: 15 dezenas no pool)',
+    shortLabel: 'Meta: 14 pontos (15 no pool)',
     targetGuarantee: '14 Acertos',
     requiredHits: 15,
     guaranteedHits: 14,
-    description: 'Se as 15 dezenas sorteadas estiverem entre o seu grupo selecionado, garante matematicamente pelo menos um bilhete com 14 acertos.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 14 dezenas. A garantia depende da auditoria confirmar 100%.',
     recommended: true
   },
   {
     id: 'quadra_if_4',
-    name: 'Fechamento de Ponto Fixo (13 se acertar 14)',
-    shortLabel: 'Garante 13 (14 acertos)',
+    name: 'Cobertura de 13 pontos (condição: 14 dezenas no pool)',
+    shortLabel: 'Meta: 13 pontos (14 no pool)',
     targetGuarantee: '13 Acertos',
     requiredHits: 14,
     guaranteedHits: 13,
-    description: 'Basta acertar 14 dezenas dentre as escolhidas para garantir premiações de 13 e 12 pontos com baixo custo.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 13 dezenas. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
     id: 'quina_if_5',
-    name: 'Fechamento Ouro Lotofácil (14 se acertar 14)',
-    shortLabel: 'Garante 14 (14 acertos)',
+    name: 'Cobertura de 14 pontos (condição: 14 dezenas no pool)',
+    shortLabel: 'Meta: 14 pontos (14 no pool)',
     targetGuarantee: '14 Acertos',
     requiredHits: 14,
     guaranteedHits: 14,
-    description: 'Cobertura reforçada: garante 14 pontos acertando 14 dezenas do seu pool.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 14 dezenas do pool. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
@@ -132,6 +146,11 @@ export interface WheelingResult {
   savingsAmount: number;        // Economia em R$
   savingsPercent: number;       // % de economia
   lottery: LotteryType;
+  trevoGames?: number[][];
+  trevoPoolNumbers?: number[];
+  coverageAudit?: CoverageAudit;
+  guaranteeVerified?: boolean;
+  guaranteeMessage?: string;
 }
 
 /**
@@ -241,7 +260,8 @@ function buildCoveringWheel(
 export function generateWheeling(
   poolNumbers: number[],
   guarantee: WheelingGuarantee,
-  lottery: LotteryType = 'megasena'
+  lottery: LotteryType = 'megasena',
+  trevoPoolNumbers: number[] = []
 ): WheelingResult {
   const sortedPool = Array.from(new Set(poolNumbers)).sort((a, b) => a - b);
   const poolSize = sortedPool.length;
@@ -249,13 +269,92 @@ export function generateWheeling(
   const isMaisMilionaria = lottery === 'maismilionaria';
   
   const ticketSize = isLotofacil ? 15 : 6;
-  const singleTicketPrice = isLotofacil ? 3.0 : (isMaisMilionaria ? 6.0 : 5.0);
+  const singleTicketPrice = isLotofacil ? OFFICIAL_TICKET_PRICE_LOTOFACIL : (isMaisMilionaria ? OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA : OFFICIAL_TICKET_PRICE_MEGA_SENA);
 
   // Custo oficial da aposta múltipla na Caixa Econômica (C(n, ticketSize) * preço)
   const totalPossibleCombos = combinations(poolSize, ticketSize);
   const officialMultipleCost = totalPossibleCombos * singleTicketPrice;
 
   let games: number[][] = [];
+
+  const maxNumber = isLotofacil ? 25 : (isMaisMilionaria ? 50 : 60);
+  const validPool = sortedPool.every(n => Number.isInteger(n) && n >= 1 && n <= maxNumber);
+  if (!validPool) {
+    return {
+      poolNumbers: sortedPool, poolSize, guarantee, games: [], gamesCount: 0,
+      officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+      savingsPercent: 0, lottery, guaranteeVerified: false,
+      guaranteeMessage: `Pool inválido: informe dezenas inteiras entre 1 e ${maxNumber}.`
+    };
+  }
+
+  // +Milionária: cada bilhete é o produto cartesiano de 6 dezenas por 2 trevos.
+  if (isMaisMilionaria) {
+    const trevoPool = [...new Set(trevoPoolNumbers)].sort((a, b) => a - b);
+    const validTrevos = trevoPool.length >= 2 && trevoPool.length <= 6 &&
+      trevoPool.every(t => Number.isInteger(t) && t >= 1 && t <= 6);
+    if (poolSize < 6 || poolSize > 12 || !validTrevos) {
+      return {
+        poolNumbers: sortedPool, poolSize, guarantee, games: [], trevoGames: [],
+        trevoPoolNumbers: trevoPool, gamesCount: 0,
+        officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+        savingsPercent: 0, lottery, guaranteeVerified: false,
+        guaranteeMessage: 'Para a +Milionária, selecione de 6 a 12 dezenas e de 2 a 6 trevos válidos (1 a 6).'
+      };
+    }
+    if (guarantee !== 'total') {
+      return {
+        poolNumbers: sortedPool, poolSize, guarantee, games: [], trevoGames: [],
+        trevoPoolNumbers: trevoPool, gamesCount: 0,
+        officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+        savingsPercent: 0, lottery, guaranteeVerified: false,
+        guaranteeMessage: 'Na +Milionária, este simulador oferece fechamento total: todas as combinações de 6 dezenas e 2 trevos do grupo selecionado.'
+      };
+    }
+    const numberCombinations = getCombinations(sortedPool, 6);
+    const trevoCombinations = getCombinations(trevoPool, 2);
+    const totalTickets = numberCombinations.length * trevoCombinations.length;
+    const maxMaisMilionariaTickets = 500;
+    if (totalTickets > maxMaisMilionariaTickets) {
+      return {
+        poolNumbers: sortedPool, poolSize, guarantee, games: [], trevoGames: [],
+        trevoPoolNumbers: trevoPool, gamesCount: 0,
+        officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+        savingsPercent: 0, lottery, guaranteeVerified: false,
+        guaranteeMessage: `O fechamento total geraria ${totalTickets.toLocaleString('pt-BR')} bilhetes. O limite seguro desta tela é ${maxMaisMilionariaTickets}; reduza o grupo de dezenas ou trevos.`
+      };
+    }
+    const games: number[][] = [];
+    const trevoGames: number[][] = [];
+    for (const numbers of numberCombinations) {
+      for (const trevos of trevoCombinations) {
+        games.push(numbers);
+        trevoGames.push(trevos);
+      }
+    }
+    const uniqueTickets = new Set(games.map((numbers, index) =>
+      `${numbers.join('-')}|${(trevoGames[index] || []).join('-')}`
+    ));
+    const total = totalTickets;
+    const covered = uniqueTickets.size;
+    const coverageAudit: CoverageAudit = {
+      covered,
+      total,
+      percentage: total ? (covered / total) * 100 : 100,
+      complete: covered === total
+    };
+    const cost = totalTickets * singleTicketPrice;
+    return {
+      poolNumbers: sortedPool, poolSize, guarantee, games, trevoGames,
+      trevoPoolNumbers: trevoPool, gamesCount: totalTickets,
+      officialMultipleCost: cost, economicWheelCost: cost,
+      savingsAmount: 0, savingsPercent: 0, lottery,
+      coverageAudit, guaranteeVerified: coverageAudit.complete,
+      guaranteeMessage: coverageAudit.complete
+        ? `Fechamento total comprovado: ${covered.toLocaleString('pt-BR')} de ${total.toLocaleString('pt-BR')} combinações distintas de dezenas + trevos (100%).`
+        : `Fechamento incompleto: ${covered} de ${total} combinações cobertas.`
+    };
+  }
 
   if (poolSize < ticketSize) {
     return {
@@ -268,7 +367,9 @@ export function generateWheeling(
       economicWheelCost: 0,
       savingsAmount: 0,
       savingsPercent: 0,
-      lottery
+      lottery,
+      guaranteeVerified: false,
+      guaranteeMessage: `Pool insuficiente: são necessárias pelo menos ${ticketSize} dezenas.`
     };
   }
 
@@ -299,6 +400,17 @@ export function generateWheeling(
     }
   }
 
+  const requiredSubSize = guarantee === 'total'
+    ? ticketSize
+    : isLotofacil
+      ? (guarantee === 'quadra_if_4' ? 13 : 14)
+      : (guarantee === 'quina_if_6' || guarantee === 'quina_if_5' ? 5 : 4);
+  const coverageAudit = auditCombinatorialCoverage(sortedPool, games, requiredSubSize);
+  const guaranteeVerified = coverageAudit.complete;
+  const guaranteeMessage = guaranteeVerified
+    ? `Cobertura comprovada: ${coverageAudit.covered}/${coverageAudit.total} subconjuntos (${coverageAudit.percentage.toFixed(2)}%).`
+    : `Garantia não comprovada: cobertura de ${coverageAudit.covered}/${coverageAudit.total} subconjuntos (${coverageAudit.percentage.toFixed(2)}%). O fechamento é parcial.`;
+
   const gamesCount = games.length;
   const economicWheelCost = gamesCount * singleTicketPrice;
   const savingsAmount = Math.max(0, officialMultipleCost - economicWheelCost);
@@ -316,7 +428,10 @@ export function generateWheeling(
     economicWheelCost,
     savingsAmount,
     savingsPercent,
-    lottery
+    lottery,
+    coverageAudit,
+    guaranteeVerified,
+    guaranteeMessage
   };
 }
 
@@ -326,10 +441,15 @@ export function generateWheeling(
 export function testWheelingAgainstDraw(
   wheelGames: number[][],
   drawnNumbers: number[],
-  lottery: LotteryType = 'megasena'
+  lottery: LotteryType = 'megasena',
+  wheelTrevoGames: number[][] = [],
+  drawnTrevos: number[] = []
 ) {
   const drawnSet = new Set(drawnNumbers);
+  const drawnTrevoSet = new Set(drawnTrevos);
   const isLotofacil = lottery === 'lotofacil';
+  const isMaisMilionaria = lottery === 'maismilionaria';
+  const maisMilionariaPrizeCounts = isMaisMilionaria ? Array(10).fill(0) as number[] : undefined;
 
   let tier1Count = 0; // Sena ou 15 acertos
   let tier2Count = 0; // Quina ou 14 acertos
@@ -342,6 +462,26 @@ export function testWheelingAgainstDraw(
     const hits = game.filter(n => drawnSet.has(n));
     const count = hits.length;
     if (count > maxHits) maxHits = count;
+
+    if (isMaisMilionaria && maisMilionariaPrizeCounts) {
+      const trevoHits = (wheelTrevoGames[idx] || []).filter(t => drawnTrevoSet.has(t)).length;
+      let prizeTier = -1;
+      if (count === 6 && trevoHits === 2) prizeTier = 0;
+      else if (count === 6 && trevoHits <= 1) prizeTier = 1;
+      else if (count === 5 && trevoHits === 2) prizeTier = 2;
+      else if (count === 5 && trevoHits <= 1) prizeTier = 3;
+      else if (count === 4 && trevoHits === 2) prizeTier = 4;
+      else if (count === 4 && trevoHits <= 1) prizeTier = 5;
+      else if (count === 3 && trevoHits === 2) prizeTier = 6;
+      else if (count === 3 && trevoHits === 1) prizeTier = 7;
+      else if (count === 2 && trevoHits === 2) prizeTier = 8;
+      else if (count === 2 && trevoHits === 1) prizeTier = 9;
+      if (prizeTier >= 0) maisMilionariaPrizeCounts[prizeTier]++;
+      return {
+        gameIndex: idx, game, hits, count, trevoHits,
+        trevos: wheelTrevoGames[idx] || [], prizeTier: prizeTier >= 0 ? prizeTier + 1 : null
+      };
+    }
 
     if (isLotofacil) {
       if (count === 15) tier1Count++;
@@ -371,7 +511,10 @@ export function testWheelingAgainstDraw(
     quadraCount: tier3Count,
     ternoCount: tier4Count,
     elevenCount: tier5Count,
-    totalPrized: tier1Count + tier2Count + tier3Count + (isLotofacil ? tier4Count + tier5Count : 0),
+    totalPrized: maisMilionariaPrizeCounts
+      ? maisMilionariaPrizeCounts.reduce((total, count) => total + count, 0)
+      : tier1Count + tier2Count + tier3Count + (isLotofacil ? tier4Count + tier5Count : 0),
+    maisMilionariaPrizeCounts,
     hitsPerGame
   };
 }

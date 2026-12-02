@@ -810,6 +810,7 @@ const App: React.FC = () => {
       numbers: number[];
       reasoning?: string;
       advancedMetrics?: Bet['advancedMetrics'];
+      trevos?: number[];
     }>
   ) => {
     const baseTime = Date.now();
@@ -823,7 +824,7 @@ const App: React.FC = () => {
       return {
         id: `${Math.random().toString(36).substring(2, 9)}_${idx}`,
         numbers: [...item.numbers].sort((a, b) => a - b),
-        trevos: currentLottery === 'maismilionaria' ? [...selectedTrevos].sort((a, b) => a - b) : undefined,
+        trevos: currentLottery === 'maismilionaria' ? [...(item.trevos && item.trevos.length > 0 ? item.trevos : selectedTrevos)].sort((a, b) => a - b) : undefined,
         lottery: currentLottery,
         createdAt: baseTime + idx,
         type: item.type,
@@ -4398,9 +4399,12 @@ const App: React.FC = () => {
             latestDraw={activeOfficialDraw}
             lottery={currentLottery}
             onSaveBatchBets={(games, reason) => {
-              games.forEach(g => {
-                saveBet('smart_rules', g, reason);
-              });
+              saveBetsBatch(games.map(g => ({
+                type: 'smart_rules',
+                numbers: g.numbers,
+                reasoning: reason,
+                trevos: g.trevos
+              })));
               showToast(`${games.length} jogos do fechamento adicionados à sua carteira com sucesso!`, 'success');
               openMyGames('history');
             }}

@@ -10,6 +10,7 @@ import { OFFICIAL_FREQUENCY_DATA, TOP_10_HISTORICAL } from './megaSenaOfficialSt
 import { MAIS_MILIONARIA_FREQUENCY_DATA, TOP_10_MAIS_MILIONARIA } from './maisMilionariaOfficialStats';
 import { LOTOFACIL_FREQUENCY_DATA, TOP_10_LOTOFACIL, LOTOFACIL_FRAME } from './lotofacilRules';
 import { isGamePlausible, analyzeGamePlausibility } from './plausibilityFilter';
+import { getSingleTicketPrizeProbabilities, oddsOneIn, OFFICIAL_SIMPLE_TICKET_PRICE } from './lotteryMath';
 
 // Totais combinatórios exatos do universo de cada loteria
 export const TOTAL_COMBINATIONS_MEGA_SENA = 50063860; // C(60, 6)
@@ -18,18 +19,15 @@ export const TOTAL_COMBINATIONS_MAIS_MILIONARIA_JACKPOT = 238360500; // C(50, 6)
 export const TOTAL_COMBINATIONS_LOTOFACIL = 3268760; // C(25, 15)
 
 // Custos oficiais das apostas simples (Caixa Econômica Federal)
-export const OFFICIAL_TICKET_PRICE_MEGA_SENA = 5.0;
-export const OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA = 6.0;
-export const OFFICIAL_TICKET_PRICE_LOTOFACIL = 3.0;
+export const OFFICIAL_TICKET_PRICE_MEGA_SENA = OFFICIAL_SIMPLE_TICKET_PRICE.megasena;
+export const OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA = OFFICIAL_SIMPLE_TICKET_PRICE.maismilionaria;
+export const OFFICIAL_TICKET_PRICE_LOTOFACIL = OFFICIAL_SIMPLE_TICKET_PRICE.lotofacil;
 
 // Valores médios estimados de premiação oficial (Caixa)
 export const AVERAGE_PRIZE_SENA = 42000000; // R$ 42 Milhões
 export const AVERAGE_PRIZE_QUINA = 48500;   // R$ 48.500
 export const AVERAGE_PRIZE_QUADRA = 890;    // R$ 890
 
-export const AVERAGE_PRIZE_MAIS_MILIONARIA_JACKPOT = 25000000; // R$ 25 Milhões
-export const AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA2 = 180000;   // 6 acertos + 1 ou 0 trevo
-export const AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA3 = 35000;    // 5 acertos + 2 trevos
 
 export const AVERAGE_PRIZE_LOTOFACIL_15 = 1800000; // ~R$ 1.8 Milhão
 export const AVERAGE_PRIZE_LOTOFACIL_14 = 1500;    // ~R$ 1.500
@@ -39,7 +37,7 @@ export const FIXED_PRIZE_LOTOFACIL_11 = 6;         // Fixo R$ 6,00
 
 // Concursos por ano de cada modalidade
 export const DRAWS_PER_YEAR_MEGA_SENA = 156;       // 3 por semana (ter, qui, sab)
-export const DRAWS_PER_YEAR_MAIS_MILIONARIA = 104; // 2 por semana (qua, sab)
+export const DRAWS_PER_YEAR_MAIS_MILIONARIA = 104; // 2 por semana (qua, sex)
 export const DRAWS_PER_YEAR_LOTOFACIL = 312;       // 6 por semana (seg a sab)
 
 // Função combinatória C(n, k)
@@ -56,32 +54,39 @@ export function combinations(n: number, k: number): number {
 
 // Custo oficial da Mega-Sena por quantidade de dezenas marcadas (6 a 15)
 export const BET_COST_BY_SIZE_MEGA: Record<number, number> = {
-  6: 5.0,
-  7: 35.0,
-  8: 140.0,
-  9: 420.0,
-  10: 1050.0,
-  11: 2310.0,
-  12: 4620.0,
-  13: 8580.0,
-  14: 15015.0,
-  15: 25025.0
+  6: 6.0,
+  7: 42.0,
+  8: 168.0,
+  9: 504.0,
+  10: 1260.0,
+  11: 2772.0,
+  12: 5544.0,
+  13: 10296.0,
+  14: 18018.0,
+  15: 30030.0
 };
 
 // Custo oficial da Lotofácil por quantidade de dezenas (15 a 20)
 export const BET_COST_BY_SIZE_LOTOFACIL: Record<number, number> = {
-  15: 3.0,
-  16: 48.0,
-  17: 408.0,
-  18: 2448.0,
-  19: 11628.0,
-  20: 46512.0
+  15: 3.5,
+  16: 56.0,
+  17: 476.0,
+  18: 2856.0,
+  19: 13566.0,
+  20: 54264.0
 };
 
 // Interface do Diagnóstico de Probabilidade do Portfolio
+export interface PrizeTierProbability {
+  name: string;
+  probability: number;
+  oddsOneIn: number;
+}
+
 export interface PortfolioProbabilityStats {
   lottery: LotteryType;
   totalGames: number;
+  invalidGamesCount: number;
   totalCombinations: number; // Equivalentes de aposta simples
   uniqueCombinations: number;
   totalCost: number; // Custo em R$ para registrar todos os jogos
@@ -117,6 +122,7 @@ export interface PortfolioProbabilityStats {
 
   anyPrizeOddsOneIn: number;
   anyPrizeProbability: number;
+  prizeTiers: PrizeTierProbability[];
 
   // Campos legados para compatibilidade reversa
   senaProbability: number;
@@ -163,6 +169,7 @@ export interface PortfolioProbabilityStats {
   // Resumo de recomendação
   recommendationVerdict: string;
   recommendationTips: string[];
+  probabilityDisclaimer?: string;
 }
 
 /**
@@ -202,6 +209,26 @@ export function calculatePortfolioProbability(
 ): PortfolioProbabilityStats {
   const isLotofacil = lottery === 'lotofacil';
   const isMaisMilionaria = lottery === 'maismilionaria';
+  const inputBets = Array.isArray(savedBets) ? savedBets : [];
+  const validSavedBets = inputBets.filter(bet => {
+    if (!bet || !Array.isArray(bet.numbers)) return false;
+    if (bet.lottery && bet.lottery !== lottery) return false;
+    const numbers = bet.numbers;
+    const minNumbers = isLotofacil ? 15 : 6;
+    const maxNumbers = isLotofacil ? 20 : (isMaisMilionaria ? 12 : 20);
+    const maxNumber = isLotofacil ? 25 : (isMaisMilionaria ? 50 : 60);
+    if (numbers.length < minNumbers || numbers.length > maxNumbers) return false;
+    if (new Set(numbers).size !== numbers.length) return false;
+    if (!numbers.every(n => Number.isInteger(n) && n >= 1 && n <= maxNumber)) return false;
+    if (isMaisMilionaria) {
+      const trevos = bet.trevos;
+      if (!Array.isArray(trevos) || trevos.length < 2 || trevos.length > 6) return false;
+      if (new Set(trevos).size !== trevos.length) return false;
+      if (!trevos.every(t => Number.isInteger(t) && t >= 1 && t <= 6)) return false;
+    }
+    return true;
+  });
+  const invalidGamesCount = inputBets.length - validSavedBets.length;
 
   // Parâmetros do Universo por Loteria
   let maxUniverse = 60;
@@ -233,13 +260,14 @@ export function calculatePortfolioProbability(
     top10List = TOP_10_MAIS_MILIONARIA.map(t => t.number);
   }
 
-  // Odds oficiais de 1 aposta simples
-  const singleOddsTier1 = isLotofacil ? 3268760 : (isMaisMilionaria ? 238360500 : 50063860);
-  const singleOddsTier2 = isLotofacil ? 21791 : (isMaisMilionaria ? 19863375 : 154518);
-  const singleOddsTier3 = isLotofacil ? 691 : (isMaisMilionaria ? 5959013 : 2332);
-  const singleOddsTier4 = isLotofacil ? 59 : (isMaisMilionaria ? 502870 : 0);
-  const singleOddsTier5 = isLotofacil ? 11 : (isMaisMilionaria ? 32742 : 0);
-  const singleAnyPrizeOdds = isLotofacil ? 3.26 : (isMaisMilionaria ? 17.0 : 2298.0);
+  // Probabilidades exatas de uma aposta simples, calculadas pelo espaço amostral.
+  const singlePrizeProbabilities = getSingleTicketPrizeProbabilities(lottery);
+  const singleOddsTier1 = oddsOneIn(singlePrizeProbabilities.tiers[0] || 0);
+  const singleOddsTier2 = oddsOneIn(singlePrizeProbabilities.tiers[1] || 0);
+  const singleOddsTier3 = oddsOneIn(singlePrizeProbabilities.tiers[2] || 0);
+  const singleOddsTier4 = oddsOneIn(singlePrizeProbabilities.tiers[3] || 0);
+  const singleOddsTier5 = oddsOneIn(singlePrizeProbabilities.tiers[4] || 0);
+  const singleAnyPrizeOdds = 1 / singlePrizeProbabilities.anyPrize;
 
   // Formata moeda
   const formatBRL = (val: number) =>
@@ -251,55 +279,77 @@ export function calculatePortfolioProbability(
   const tier3Name = isLotofacil ? '13 Acertos (R$ 30 fixo)' : (isMaisMilionaria ? 'Faixa 3 (5 Dezenas + 2 Trevos)' : 'Quadra (4 acertos)');
   const tier4Name = isLotofacil ? '12 Acertos (R$ 12 fixo)' : (isMaisMilionaria ? 'Faixa 4 (5 Dezenas + 1/0 Trevo)' : undefined);
   const tier5Name = isLotofacil ? '11 Acertos (R$ 6 fixo)' : (isMaisMilionaria ? 'Faixa 5 (4 Dezenas + 2 Trevos)' : undefined);
+  const prizeTierNames = isMaisMilionaria
+    ? [
+        'Faixa 1: 6 dezenas + 2 trevos',
+        'Faixa 2: 6 dezenas + 1 ou 0 trevos',
+        'Faixa 3: 5 dezenas + 2 trevos',
+        'Faixa 4: 5 dezenas + 1 ou 0 trevos',
+        'Faixa 5: 4 dezenas + 2 trevos',
+        'Faixa 6: 4 dezenas + 1 ou 0 trevos',
+        'Faixa 7: 3 dezenas + 2 trevos',
+        'Faixa 8: 3 dezenas + 1 trevo',
+        'Faixa 9: 2 dezenas + 2 trevos',
+        'Faixa 10: 2 dezenas + 1 trevo'
+      ]
+    : isLotofacil
+      ? ['15 acertos', '14 acertos', '13 acertos', '12 acertos', '11 acertos']
+      : ['Sena (6 acertos)', 'Quina (5 acertos)', 'Quadra (4 acertos)'];
 
-  const tier1Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_15) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_JACKPOT) : formatBRL(AVERAGE_PRIZE_SENA));
-  const tier2Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_14) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA2) : formatBRL(AVERAGE_PRIZE_QUINA));
-  const tier3Prize = isLotofacil ? formatBRL(FIXED_PRIZE_LOTOFACIL_13) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA3) : formatBRL(AVERAGE_PRIZE_QUADRA));
+  const tier1Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_15) : (isMaisMilionaria ? 'Variável' : formatBRL(AVERAGE_PRIZE_SENA));
+  const tier2Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_14) : (isMaisMilionaria ? 'Variável' : formatBRL(AVERAGE_PRIZE_QUINA));
+  const tier3Prize = isLotofacil ? formatBRL(FIXED_PRIZE_LOTOFACIL_13) : (isMaisMilionaria ? 'Variável' : formatBRL(AVERAGE_PRIZE_QUADRA));
 
-  if (!savedBets || savedBets.length === 0) {
-    const senaProb = 1 / singleOddsTier1;
-    const quinaProb = 1 / singleOddsTier2;
-    const quadraProb = 1 / singleOddsTier3;
+  if (validSavedBets.length === 0) {
+    const senaProb = singlePrizeProbabilities.tiers[0];
+    const quinaProb = singlePrizeProbabilities.tiers[1];
+    const quadraProb = singlePrizeProbabilities.tiers[2];
     const ternoProb = isLotofacil ? (1 / 59) : (isMaisMilionaria ? (1 / 32742) : (20 * combinations(maxUniverse - 6, 3)) / TOTAL_COMBINATIONS_MEGA_SENA);
 
     return {
       lottery,
       totalGames: 0,
+      invalidGamesCount,
       totalCombinations: 0,
       uniqueCombinations: 0,
       totalCost: 0,
       tier1Name,
       tier1OddsOneIn: singleOddsTier1,
-      tier1Probability: senaProb,
+      tier1Probability: singlePrizeProbabilities.tiers[0],
       tier1MultiplierVsSingle: 1,
       tier1EstimatedPrize: tier1Prize,
       tier2Name,
       tier2OddsOneIn: singleOddsTier2,
-      tier2Probability: quinaProb,
+      tier2Probability: singlePrizeProbabilities.tiers[1],
       tier2MultiplierVsSingle: 1,
       tier2EstimatedPrize: tier2Prize,
       tier3Name,
       tier3OddsOneIn: singleOddsTier3,
-      tier3Probability: quadraProb,
+      tier3Probability: singlePrizeProbabilities.tiers[2],
       tier3MultiplierVsSingle: 1,
       tier3EstimatedPrize: tier3Prize,
       tier4Name,
       tier4OddsOneIn: singleOddsTier4,
-      tier4Probability: singleOddsTier4 ? (1 / singleOddsTier4) : 0,
-      tier4EstimatedPrize: isLotofacil ? 'R$ 12,00' : 'R$ 1.800',
+      tier4Probability: singlePrizeProbabilities.tiers[3] || 0,
+      tier4EstimatedPrize: isLotofacil ? 'R$ 12,00' : (isMaisMilionaria ? 'Variável' : 'N/A'),
       tier5Name,
       tier5OddsOneIn: singleOddsTier5,
-      tier5Probability: singleOddsTier5 ? (1 / singleOddsTier5) : 0,
-      tier5EstimatedPrize: isLotofacil ? 'R$ 6,00' : 'R$ 250',
-      anyPrizeOddsOneIn: Math.round(singleAnyPrizeOdds),
-      anyPrizeProbability: 1 / singleAnyPrizeOdds,
-      senaProbability: senaProb,
+      tier5Probability: singlePrizeProbabilities.tiers[4] || 0,
+      tier5EstimatedPrize: isLotofacil ? 'R$ 6,00' : (isMaisMilionaria ? 'Variável' : 'N/A'),
+      anyPrizeOddsOneIn: +singleAnyPrizeOdds.toFixed(1),
+      anyPrizeProbability: singlePrizeProbabilities.anyPrize,
+      prizeTiers: singlePrizeProbabilities.tiers.map((probability, index) => ({
+        name: prizeTierNames[index],
+        probability,
+        oddsOneIn: oddsOneIn(probability)
+      })),
+      senaProbability: singlePrizeProbabilities.tiers[0],
       senaOddsOneIn: singleOddsTier1,
       senaMultiplierVsSingle: 1,
-      quinaProbability: quinaProb,
+      quinaProbability: singlePrizeProbabilities.tiers[1],
       quinaOddsOneIn: singleOddsTier2,
       quinaMultiplierVsSingle: 1,
-      quadraProbability: quadraProb,
+      quadraProbability: singlePrizeProbabilities.tiers[2],
       quadraOddsOneIn: singleOddsTier3,
       quadraMultiplierVsSingle: 1,
       ternoProbability: ternoProb,
@@ -326,7 +376,8 @@ export function calculatePortfolioProbability(
       anomalousGamesCount: 0,
       plausibilityPercentage: 100,
       recommendationVerdict: `Nenhum jogo salvo na carteira de ${isLotofacil ? 'Lotofácil' : (isMaisMilionaria ? '+Milionária' : 'Mega-Sena')}.`,
-      recommendationTips: ["Adicione ou gere suas apostas no Gerador para simular a chance real."]
+      recommendationTips: ["Adicione ou gere suas apostas no Gerador para simular a chance real."],
+      probabilityDisclaimer: 'Probabilidades de uma aposta simples calculadas exatamente pelo espaço amostral oficial.'
     };
   }
 
@@ -341,7 +392,7 @@ export function calculatePortfolioProbability(
   let totalSum = 0;
   let plausibleCount = 0;
 
-  savedBets.forEach(bet => {
+  validSavedBets.forEach(bet => {
     const nums = bet.numbers;
     const len = nums.length;
 
@@ -364,16 +415,24 @@ export function calculatePortfolioProbability(
         sub15.forEach(c => uniqueCombosSet.add(toComboKey(c)));
       }
     } else if (isMaisMilionaria) {
-      const equiv = combinations(len, 6);
-      totalEquivCombos += equiv;
-      const cost = equiv * OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA;
-      totalCost += cost;
-
-      if (len === 6) {
-        uniqueCombosSet.add(toComboKey(nums));
-      } else if (len > 6) {
-        const sub6 = getCombinations(nums, 6);
-        sub6.forEach(c => uniqueCombosSet.add(toComboKey(c)));
+      // Uma combinação válida da +Milionária inclui 6 dezenas E 2 trevos.
+      // Sem trevos não há como calcular custo, duplicidade ou probabilidade da aposta.
+      const selectedTrevos = Array.isArray(bet.trevos)
+        ? [...new Set(bet.trevos)].filter(t => Number.isInteger(t) && t >= 1 && t <= 6)
+        : [];
+      if (selectedTrevos.length >= 2 && selectedTrevos.length <= 6) {
+        const numberSelections = len === 6 ? [nums] : (len > 6 ? getCombinations(nums, 6) : []);
+        const trevoSelections = selectedTrevos.length === 2
+          ? [selectedTrevos]
+          : getCombinations(selectedTrevos, 2);
+        const equiv = numberSelections.length * trevoSelections.length;
+        totalEquivCombos += equiv;
+        totalCost += equiv * OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA;
+        for (const numberSelection of numberSelections) {
+          for (const trevoSelection of trevoSelections) {
+            uniqueCombosSet.add(`${toComboKey(numberSelection)}|${toComboKey(trevoSelection)}`);
+          }
+        }
       }
     } else {
       // Mega-Sena
@@ -414,52 +473,67 @@ export function calculatePortfolioProbability(
     }
   });
 
-  const uniqueCombosCount = Math.max(1, uniqueCombosSet.size);
+  const uniqueCombosCount = uniqueCombosSet.size;
 
   // 2. Probabilidades Exatas Multi-Tier
   const tier1Multiplier = uniqueCombosCount;
-  const tier1Prob = Math.min(0.999999, uniqueCombosCount / singleOddsTier1);
-  const tier1OddsOneIn = Math.max(1, Math.round(singleOddsTier1 / uniqueCombosCount));
+  const tier1Prob = Math.min(1, uniqueCombosCount * singlePrizeProbabilities.tiers[0]);
+  const tier1OddsOneIn = tier1Prob > 0 ? oddsOneIn(tier1Prob) : 0;
 
-  // Tier 2
-  const tier2ProbSingle = 1 / singleOddsTier2;
+  // Tier 2: união estimada por Poisson; eventos de bilhetes distintos não são independentes.
+  // Esta estimativa não é uma probabilidade exata da carteira.
+  const tier2ProbSingle = singlePrizeProbabilities.tiers[1];
   const tier2ExpectedHits = uniqueCombosCount * tier2ProbSingle;
-  const tier2Prob = Math.min(0.999999, 1 - Math.exp(-tier2ExpectedHits));
-  const tier2OddsOneIn = Math.max(1, Math.round(1 / tier2Prob));
+  const tier2Prob = uniqueCombosCount === 1 ? tier2ProbSingle : Math.min(0.999999, 1 - Math.exp(-tier2ExpectedHits));
+  const tier2OddsOneIn = tier2Prob > 0 ? Math.max(1, Math.round(1 / tier2Prob)) : 0;
   const tier2Multiplier = +(tier2Prob / tier2ProbSingle).toFixed(1);
 
   // Tier 3
-  const tier3ProbSingle = 1 / singleOddsTier3;
+  const tier3ProbSingle = singlePrizeProbabilities.tiers[2];
   const tier3ExpectedHits = uniqueCombosCount * tier3ProbSingle;
-  const tier3Prob = Math.min(0.999999, 1 - Math.exp(-tier3ExpectedHits));
-  const tier3OddsOneIn = Math.max(1, Math.round(1 / tier3Prob));
+  const tier3Prob = uniqueCombosCount === 1 ? tier3ProbSingle : Math.min(0.999999, 1 - Math.exp(-tier3ExpectedHits));
+  const tier3OddsOneIn = tier3Prob > 0 ? Math.max(1, Math.round(1 / tier3Prob)) : 0;
   const tier3Multiplier = +(tier3Prob / tier3ProbSingle).toFixed(1);
 
   // Tier 4 & 5 (Lotofácil / +Milionária)
-  const tier4ProbSingle = singleOddsTier4 ? (1 / singleOddsTier4) : 0;
+  const tier4ProbSingle = singlePrizeProbabilities.tiers[3] || 0;
   const tier4ExpectedHits = uniqueCombosCount * tier4ProbSingle;
-  const tier4Prob = tier4ProbSingle ? Math.min(0.999999, 1 - Math.exp(-tier4ExpectedHits)) : 0;
-  const tier4OddsOneIn = tier4Prob ? Math.max(1, Math.round(1 / tier4Prob)) : 0;
+  const tier4Prob = tier4ProbSingle ? (uniqueCombosCount === 1 ? tier4ProbSingle : Math.min(0.999999, 1 - Math.exp(-tier4ExpectedHits))) : 0;
+  const tier4OddsOneIn = tier4Prob > 0 ? Math.max(1, Math.round(1 / tier4Prob)) : 0;
 
-  const tier5ProbSingle = singleOddsTier5 ? (1 / singleOddsTier5) : 0;
+  const tier5ProbSingle = singlePrizeProbabilities.tiers[4] || 0;
   const tier5ExpectedHits = uniqueCombosCount * tier5ProbSingle;
-  const tier5Prob = tier5ProbSingle ? Math.min(0.999999, 1 - Math.exp(-tier5ExpectedHits)) : 0;
-  const tier5OddsOneIn = tier5Prob ? Math.max(1, Math.round(1 / tier5Prob)) : 0;
+  const tier5Prob = tier5ProbSingle ? (uniqueCombosCount === 1 ? tier5ProbSingle : Math.min(0.999999, 1 - Math.exp(-tier5ExpectedHits))) : 0;
+  const portfolioTierProbabilities = singlePrizeProbabilities.tiers.map((singleProbability, index) => {
+    if (index === 0) return tier1Prob;
+    if (singleProbability <= 0) return 0;
+    return uniqueCombosCount === 1
+      ? singleProbability
+      : Math.min(0.999999, 1 - Math.exp(-uniqueCombosCount * singleProbability));
+  });
+  const prizeTiers: PrizeTierProbability[] = portfolioTierProbabilities.map((probability, index) => ({
+    name: prizeTierNames[index],
+    probability,
+    oddsOneIn: oddsOneIn(probability)
+  }));
+  const tier5OddsOneIn = tier5Prob > 0 ? Math.max(1, Math.round(1 / tier5Prob)) : 0;
 
-  // Chance de qualquer prêmio
-  const anyPrizeSingleProb = 1 / singleAnyPrizeOdds;
+  // Chance de qualquer prêmio: aproximação de Poisson para a carteira, não valor exato.
+  const anyPrizeSingleProb = singlePrizeProbabilities.anyPrize;
   const anyPrizeExpectedHits = uniqueCombosCount * anyPrizeSingleProb;
-  const anyPrizeProb = Math.min(0.999999, 1 - Math.exp(-anyPrizeExpectedHits));
-  const anyPrizeOddsOneIn = Math.max(1, +(1 / anyPrizeProb).toFixed(1));
+  const anyPrizeProb = uniqueCombosCount === 1
+    ? anyPrizeSingleProb
+    : Math.min(0.999999, 1 - Math.exp(-anyPrizeExpectedHits));
+  const anyPrizeOddsOneIn = anyPrizeProb > 0 ? Math.max(1, +(1 / anyPrizeProb).toFixed(1)) : 0;
 
   // 3. Projeção de Tempo em Anos
-  const drawsForTier3 = Math.max(1, Math.round(tier3OddsOneIn));
+  const drawsForTier3 = tier3OddsOneIn > 0 ? Math.max(1, Math.round(tier3OddsOneIn)) : 0;
   const yearsForTier3 = +(drawsForTier3 / drawsPerYear).toFixed(1);
 
-  const drawsForTier2 = Math.max(1, Math.round(tier2OddsOneIn));
+  const drawsForTier2 = tier2OddsOneIn > 0 ? Math.max(1, Math.round(tier2OddsOneIn)) : 0;
   const yearsForTier2 = +(drawsForTier2 / drawsPerYear).toFixed(1);
 
-  const drawsForTier1 = Math.max(1, Math.round(tier1OddsOneIn));
+  const drawsForTier1 = tier1OddsOneIn > 0 ? Math.max(1, Math.round(tier1OddsOneIn)) : 0;
   const yearsForTier1 = +(drawsForTier1 / drawsPerYear).toFixed(0);
 
   // 4. Cobertura da Cartela
@@ -473,12 +547,12 @@ export function calculatePortfolioProbability(
   const topCovered = top10List.filter(n => distinctNumbersSet.has(n));
   const topHistoricalMissing = top10List.filter(n => !distinctNumbersSet.has(n));
 
-  const averageSum = Math.round(totalSum / savedBets.length);
-  const sumInGoldZonePercentage = Math.round((goldZoneCount / savedBets.length) * 100);
-  const balancedParityPercentage = Math.round((balancedParityCount / savedBets.length) * 100);
+  const averageSum = Math.round(totalSum / validSavedBets.length);
+  const sumInGoldZonePercentage = Math.round((goldZoneCount / validSavedBets.length) * 100);
+  const balancedParityPercentage = Math.round((balancedParityCount / validSavedBets.length) * 100);
 
   // 6. Taxa de Redundância e Eficiência
-  const redundancyRate = savedBets.length > 1
+  const redundancyRate = validSavedBets.length > 1 && totalEquivCombos > 0
     ? Math.max(0, Math.min(100, Math.round((1 - (uniqueCombosCount / totalEquivCombos)) * 100)))
     : 0;
 
@@ -487,7 +561,7 @@ export function calculatePortfolioProbability(
   const scoreGold = sumInGoldZonePercentage;
   const scoreParity = balancedParityPercentage;
   const scoreTop = (topCovered.length / 10) * 100;
-  const plausibilityPercentage = Math.round((plausibleCount / savedBets.length) * 100);
+  const plausibilityPercentage = Math.round((plausibleCount / validSavedBets.length) * 100);
 
   const efficiencyScore = Math.round(
     (scoreCoverage * 0.30) + 
@@ -513,7 +587,7 @@ export function calculatePortfolioProbability(
     }
 
     if (plausibilityPercentage < 100) {
-      recommendationTips.push(`${savedBets.length - plausibleCount} aposta(s) com anomalias de sequência ou moldura. Ajuste para o cluster de alta densidade.`);
+      recommendationTips.push(`${validSavedBets.length - plausibleCount} aposta(s) com anomalias de sequência ou moldura. Ajuste para o cluster de alta densidade.`);
     } else {
       recommendationTips.push(`100% dos seus jogos pertencem ao Cluster Central de Máxima Plausibilidade da Lotofácil.`);
     }
@@ -532,7 +606,7 @@ export function calculatePortfolioProbability(
     }
 
     if (plausibilityPercentage < 100) {
-      recommendationTips.push(`Atenção: ${savedBets.length - plausibleCount} aposta(s) apresentam sequências anômalas (ex: 4+ seguidos ou extremos).`);
+      recommendationTips.push(`Atenção: ${validSavedBets.length - plausibleCount} aposta(s) apresentam sequências anômalas (ex: 4+ seguidos ou extremos).`);
     } else {
       recommendationTips.push(`100% dos seus jogos estão centralizados no Cluster de Alta Plausibilidade Histórica.`);
     }
@@ -544,7 +618,8 @@ export function calculatePortfolioProbability(
 
   return {
     lottery,
-    totalGames: savedBets.length,
+    totalGames: validSavedBets.length,
+    invalidGamesCount,
     totalCombinations: totalEquivCombos,
     uniqueCombinations: uniqueCombosCount,
     totalCost,
@@ -566,13 +641,14 @@ export function calculatePortfolioProbability(
     tier4Name,
     tier4OddsOneIn,
     tier4Probability: tier4Prob,
-    tier4EstimatedPrize: isLotofacil ? 'R$ 12,00 (Fixo)' : 'R$ 1.800',
+    tier4EstimatedPrize: isLotofacil ? 'R$ 12,00 (Fixo)' : (isMaisMilionaria ? 'Variável' : 'N/A'),
     tier5Name,
     tier5OddsOneIn,
     tier5Probability: tier5Prob,
-    tier5EstimatedPrize: isLotofacil ? 'R$ 6,00 (Fixo)' : 'R$ 250',
+    tier5EstimatedPrize: isLotofacil ? 'R$ 6,00 (Fixo)' : (isMaisMilionaria ? 'Variável' : 'N/A'),
     anyPrizeOddsOneIn: typeof anyPrizeOddsOneIn === 'number' ? anyPrizeOddsOneIn : 1,
     anyPrizeProbability: anyPrizeProb,
+    prizeTiers,
     senaProbability: tier1Prob,
     senaOddsOneIn: tier1OddsOneIn,
     senaMultiplierVsSingle: tier1Multiplier,
@@ -603,10 +679,13 @@ export function calculatePortfolioProbability(
     redundancyRate,
     efficiencyScore,
     plausibleGamesCount: plausibleCount,
-    anomalousGamesCount: savedBets.length - plausibleCount,
+    anomalousGamesCount: validSavedBets.length - plausibleCount,
     plausibilityPercentage,
     recommendationVerdict,
-    recommendationTips
+    recommendationTips,
+    probabilityDisclaimer: uniqueCombosCount > 1
+      ? 'Probabilidade da faixa principal calculada exatamente pela quantidade de combinações distintas. Para mais de uma combinação, probabilidades das faixas inferiores e de qualquer prêmio são estimativas de Poisson; bilhetes sobrepostos não são eventos independentes.'
+      : 'Carteira com uma combinação distinta: probabilidades das faixas calculadas exatamente como em uma aposta simples.'
   };
 }
 
