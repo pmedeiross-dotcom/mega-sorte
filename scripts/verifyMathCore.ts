@@ -72,6 +72,26 @@ const millionariaTier3Test = testWheelingAgainstDraw(
   millionariaWheel.games, [1,2,3,4,5,8], 'maismilionaria', millionariaWheel.trevoGames, [1,2]
 );
 assert((millionariaTier3Test.maisMilionariaPrizeCounts?.[2] || 0) >= 1, 'teste +Milionária identifica Faixa 3 (5+2)');
+const singleMaisTicket = [[1,2,3,4,5,6]];
+const singleMaisTrevos = [[1,2]];
+const tierCases: Array<{ numbers: number[]; trevos: number[]; tier: number }> = [
+  { numbers: [1,2,3,4,5,6], trevos: [1,2], tier: 1 },
+  { numbers: [1,2,3,4,5,6], trevos: [1,3], tier: 2 },
+  { numbers: [1,2,3,4,5,8], trevos: [1,2], tier: 3 },
+  { numbers: [1,2,3,4,5,8], trevos: [1,3], tier: 4 },
+  { numbers: [1,2,3,4,8,9], trevos: [1,2], tier: 5 },
+  { numbers: [1,2,3,4,8,9], trevos: [1,3], tier: 6 },
+  { numbers: [1,2,3,8,9,10], trevos: [1,2], tier: 7 },
+  { numbers: [1,2,3,8,9,10], trevos: [1,3], tier: 8 },
+  { numbers: [1,2,8,9,10,11], trevos: [1,2], tier: 9 },
+  { numbers: [1,2,8,9,10,11], trevos: [1,3], tier: 10 }
+];
+for (const sample of tierCases) {
+  const result = testWheelingAgainstDraw(
+    singleMaisTicket, sample.numbers, 'maismilionaria', singleMaisTrevos, sample.trevos
+  );
+  assert(result.maisMilionariaPrizeCounts?.[sample.tier - 1] === 1, `classificação correta da Faixa ${sample.tier} +Milionária`);
+}
 const millionariaWheelTooLarge = generateWheeling(Array.from({length:12}, (_,i)=>i+1), 'total', 'maismilionaria', [1,2,3,4,5,6]);
 assert(millionariaWheelTooLarge.gamesCount === 0 && millionariaWheelTooLarge.guaranteeVerified === false, '+Milionária bloqueia fechamento excessivo na interface');
 
