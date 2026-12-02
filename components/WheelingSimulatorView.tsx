@@ -54,6 +54,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
   const [guarantee, setGuarantee] = useState<WheelingGuarantee>('quadra_if_6');
   const [testMode, setTestMode] = useState<'latest' | 'custom' | null>(null);
   const [customTestInput, setCustomTestInput] = useState('');
+  const [customTrevoTestInput, setCustomTrevoTestInput] = useState('');
 
   // Reset limpo do pool e garantia ao trocar de loteria
   useEffect(() => {
@@ -61,6 +62,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
     setSelectedTrevoPool([1, 2]);
     setTestMode(null);
     setCustomTestInput('');
+    setCustomTrevoTestInput('');
     const currentPlans = activeLottery === 'lotofacil' ? WHEELING_PLANS_LOTOFACIL : (activeLottery === 'maismilionaria' ? WHEELING_PLANS_MAIS_MILIONARIA : WHEELING_PLANS);
     if (!currentPlans.some(p => p.id === guarantee)) {
       setGuarantee(currentPlans[0].id);
@@ -114,25 +116,37 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
     return val.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
   };
 
-  // Teste de Desempenho do Fechamento
+  // Teste de desempenho do fechamento, incluindo as duas dimensões da +Milionária.
   const testOutcome = useMemo(() => {
-    if (!testMode || isMaisMilionaria) return null;
+    if (!testMode) return null;
     let drawn: number[] = [];
+    let drawnTrevos: number[] = [];
 
     const expectedMin = isLotofacil ? 15 : 6;
     if (testMode === 'latest') {
       if (!latestDraw?.numbers || latestDraw.numbers.length < expectedMin) return null;
       drawn = latestDraw.numbers;
+      drawnTrevos = latestDraw.trevos || [];
+      if (isMaisMilionaria && drawnTrevos.length < 2) return null;
     } else if (testMode === 'custom') {
       drawn = customTestInput
-        .split(/[\s,;-]+/)
+        .split(/[\\s,;-]+/)
         .map(s => parseInt(s.trim(), 10))
         .filter(n => !isNaN(n) && n >= 1 && n <= maxLimit);
       if (drawn.length < expectedMin) return null;
+      if (isMaisMilionaria) {
+        drawnTrevos = customTrevoTestInput
+          .split(/[\\s,;-]+/)
+          .map(s => parseInt(s.trim(), 10))
+          .filter(n => !isNaN(n) && n >= 1 && n <= 6);
+        if (drawnTrevos.length < 2) return null;
+      }
     }
 
-    return testWheelingAgainstDraw(wheelResult.games, drawn, activeLottery);
-  }, [testMode, customTestInput, latestDraw, wheelResult.games, maxLimit, activeLottery, isLotofacil, isMaisMilionaria]);
+    return testWheelingAgainstDraw(
+      wheelResult.games, drawn, activeLottery, wheelResult.trevoGames || [], drawnTrevos
+    );
+  }, [testMode, customTestInput, customTrevoTestInput, latestDraw, wheelResult.games, wheelResult.trevoGames, maxLimit, activeLottery, isLotofacil, isMaisMilionaria]);
 
   const handleSaveAllGames = () => {
     if (!onSaveBatchBets || wheelResult.games.length === 0) return;
@@ -394,7 +408,6 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
         </div>
       </div>
 
-      {!isMaisMilionaria && (
       {/* 4. Testador de Eficácia do Fechamento */}
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
@@ -427,7 +440,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
                   : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200'
               }`}
             >
-              Informar {isLotofacil ? '15' : '6'} Dezenas
+              {isMaisMilionaria ? 'Informar 6 Dezenas + 2 Trevos' : `Informar ${isLotofacil ? '15' : '6'} Dezenas`}
             </button>
           </div>
         </div>
@@ -442,6 +455,18 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
               className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
             <span className="text-[10px] text-slate-400">Informe {isLotofacil ? '15' : '6'} dezenas para simular</span>
+            {isMaisMilionaria && (
+              <>
+                <input
+                  type="text"
+                  value={customTrevoTestInput}
+                  onChange={e => setCustomTrevoTestInput(e.target.value)}
+                  placeholder="Trevos sorteados: ex. 02, 05"
+                  className="w-full bg-amber-50 border border-amber-300 rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <span className="text-[10px] text-slate-400">Informe também os 2 trevos sorteados (1 a 6)</span>
+              </>
+            )}
           </div>
         )}
 
@@ -456,29 +481,45 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-              <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '15 Acertos' : 'Senas (6)'}</span>
-                <span className="text-lg font-black text-amber-600 block">{testOutcome.senaCount}</span>
+            {isMaisMilionaria ? (
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
+                {[
+                  '6 dezenas + 2 trevos', '6 dezenas + 1/0 trevo',
+                  '5 dezenas + 2 trevos', '5 dezenas + 1/0 trevo',
+                  '4 dezenas + 2 trevos', '4 dezenas + 1/0 trevo',
+                  '3 dezenas + 2 trevos', '3 dezenas + 1 trevo',
+                  '2 dezenas + 2 trevos', '2 dezenas + 1 trevo'
+                ].map((label, index) => (
+                  <div key={label} className="p-2.5 rounded-xl bg-white border border-slate-200">
+                    <span className="text-[10px] uppercase font-bold text-slate-500">{label}</span>
+                    <span className="text-lg font-black text-amber-600 block">{testOutcome.maisMilionariaPrizeCounts?.[index] || 0}</span>
+                  </div>
+                ))}
               </div>
-              <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '14 Acertos' : 'Quinas (5)'}</span>
-                <span className="text-lg font-black text-emerald-600 block">{testOutcome.quinaCount}</span>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '15 Acertos' : 'Senas (6)'}</span>
+                  <span className="text-lg font-black text-amber-600 block">{testOutcome.senaCount}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '14 Acertos' : 'Quinas (5)'}</span>
+                  <span className="text-lg font-black text-emerald-600 block">{testOutcome.quinaCount}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '13 Acertos' : 'Quadras (4)'}</span>
+                  <span className="text-lg font-black text-teal-600 block">{testOutcome.quadraCount}</span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-white border border-slate-200">
+                  <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '12/11 Acertos' : 'Ternos (3)'}</span>
+                  <span className="text-lg font-black text-slate-700 block">{testOutcome.ternoCount + (testOutcome.elevenCount || 0)}</span>
+                </div>
               </div>
-              <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '13 Acertos' : 'Quadras (4)'}</span>
-                <span className="text-lg font-black text-teal-600 block">{testOutcome.quadraCount}</span>
-              </div>
-              <div className="p-2.5 rounded-xl bg-white border border-slate-200">
-                <span className="text-[10px] uppercase font-bold text-slate-500">{isLotofacil ? '12/11 Acertos' : 'Ternos (3)'}</span>
-                <span className="text-lg font-black text-slate-700 block">{testOutcome.ternoCount + (testOutcome.elevenCount || 0)}</span>
-              </div>
-            </div>
+            )}
           </div>
         )}
       </div>
 
-      )}
 
       {/* 5. Lista de Bilhetes Gerados pelo Fechamento */}
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200 shadow-sm space-y-4">
