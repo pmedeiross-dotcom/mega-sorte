@@ -299,9 +299,9 @@ export function calculatePortfolioProbability(
       ? ['15 acertos', '14 acertos', '13 acertos', '12 acertos', '11 acertos']
       : ['Sena (6 acertos)', 'Quina (5 acertos)', 'Quadra (4 acertos)'];
 
-  const tier1Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_15) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_JACKPOT) : formatBRL(AVERAGE_PRIZE_SENA));
-  const tier2Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_14) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA2) : formatBRL(AVERAGE_PRIZE_QUINA));
-  const tier3Prize = isLotofacil ? formatBRL(FIXED_PRIZE_LOTOFACIL_13) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA3) : formatBRL(AVERAGE_PRIZE_QUADRA));
+  const tier1Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_15) : (isMaisMilionaria ? 'Variável' : formatBRL(AVERAGE_PRIZE_SENA));
+  const tier2Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_14) : (isMaisMilionaria ? 'Variável' : formatBRL(AVERAGE_PRIZE_QUINA));
+  const tier3Prize = isLotofacil ? formatBRL(FIXED_PRIZE_LOTOFACIL_13) : (isMaisMilionaria ? 'Variável' : formatBRL(AVERAGE_PRIZE_QUADRA));
 
   if (validSavedBets.length === 0) {
     const senaProb = singlePrizeProbabilities.tiers[0];
