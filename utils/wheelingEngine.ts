@@ -4,7 +4,8 @@
  * para Mega-Sena, +Milionária e Lotofácil.
  */
 
-import { combinations } from './probabilityEngine';
+import { combinations, OFFICIAL_TICKET_PRICE_MEGA_SENA, OFFICIAL_TICKET_PRICE_LOTOFACIL, OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA } from './probabilityEngine';
+import { auditCombinatorialCoverage, CoverageAudit } from './lotteryMath';
 import { LotteryType } from '../types';
 
 export type WheelingGuarantee = 
@@ -132,6 +133,9 @@ export interface WheelingResult {
   savingsAmount: number;        // Economia em R$
   savingsPercent: number;       // % de economia
   lottery: LotteryType;
+  coverageAudit?: CoverageAudit;
+  guaranteeVerified?: boolean;
+  guaranteeMessage?: string;
 }
 
 /**
@@ -249,13 +253,36 @@ export function generateWheeling(
   const isMaisMilionaria = lottery === 'maismilionaria';
   
   const ticketSize = isLotofacil ? 15 : 6;
-  const singleTicketPrice = isLotofacil ? 3.0 : (isMaisMilionaria ? 6.0 : 5.0);
+  const singleTicketPrice = isLotofacil ? OFFICIAL_TICKET_PRICE_LOTOFACIL : (isMaisMilionaria ? OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA : OFFICIAL_TICKET_PRICE_MEGA_SENA);
 
   // Custo oficial da aposta múltipla na Caixa Econômica (C(n, ticketSize) * preço)
   const totalPossibleCombos = combinations(poolSize, ticketSize);
   const officialMultipleCost = totalPossibleCombos * singleTicketPrice;
 
   let games: number[][] = [];
+
+  const maxNumber = isLotofacil ? 25 : (isMaisMilionaria ? 50 : 60);
+  const validPool = sortedPool.every(n => Number.isInteger(n) && n >= 1 && n <= maxNumber);
+  if (!validPool) {
+    return {
+      poolNumbers: sortedPool, poolSize, guarantee, games: [], gamesCount: 0,
+      officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+      savingsPercent: 0, lottery, guaranteeVerified: false,
+      guaranteeMessage: `Pool inválido: informe dezenas inteiras entre 1 e ${maxNumber}.`
+    };
+  }
+
+  // A +Milionária exige que cada bilhete combine dezenas E trevos.
+  // Como esta API recebe apenas dezenas, falha de forma segura em vez de
+  // apresentar um fechamento incompleto como garantia matemática.
+  if (isMaisMilionaria) {
+    return {
+      poolNumbers: sortedPool, poolSize, guarantee, games: [], gamesCount: 0,
+      officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+      savingsPercent: 0, lottery, guaranteeVerified: false,
+      guaranteeMessage: 'Fechamento +Milionária indisponível nesta interface: o cálculo precisa incluir simultaneamente o pool e as combinações de 2 trevos.'
+    };
+  }
 
   if (poolSize < ticketSize) {
     return {
@@ -268,7 +295,9 @@ export function generateWheeling(
       economicWheelCost: 0,
       savingsAmount: 0,
       savingsPercent: 0,
-      lottery
+      lottery,
+      guaranteeVerified: false,
+      guaranteeMessage: `Pool insuficiente: são necessárias pelo menos ${ticketSize} dezenas.`
     };
   }
 
@@ -299,6 +328,17 @@ export function generateWheeling(
     }
   }
 
+  const requiredSubSize = guarantee === 'total'
+    ? ticketSize
+    : isLotofacil
+      ? (guarantee === 'quadra_if_4' ? 13 : 14)
+      : (guarantee === 'quina_if_6' || guarantee === 'quina_if_5' ? 5 : 4);
+  const coverageAudit = auditCombinatorialCoverage(sortedPool, games, requiredSubSize);
+  const guaranteeVerified = coverageAudit.complete;
+  const guaranteeMessage = guaranteeVerified
+    ? `Cobertura comprovada: ${coverageAudit.covered}/${coverageAudit.total} subconjuntos (${coverageAudit.percentage.toFixed(2)}%).`
+    : `Garantia não comprovada: cobertura de ${coverageAudit.covered}/${coverageAudit.total} subconjuntos (${coverageAudit.percentage.toFixed(2)}%). O fechamento é parcial.`;
+
   const gamesCount = games.length;
   const economicWheelCost = gamesCount * singleTicketPrice;
   const savingsAmount = Math.max(0, officialMultipleCost - economicWheelCost);
@@ -316,7 +356,10 @@ export function generateWheeling(
     economicWheelCost,
     savingsAmount,
     savingsPercent,
-    lottery
+    lottery,
+    coverageAudit,
+    guaranteeVerified,
+    guaranteeMessage
   };
 }
 
