@@ -80,6 +80,12 @@ export const BET_COST_BY_SIZE_LOTOFACIL: Record<number, number> = {
 };
 
 // Interface do Diagnóstico de Probabilidade do Portfolio
+export interface PrizeTierProbability {
+  name: string;
+  probability: number;
+  oddsOneIn: number;
+}
+
 export interface PortfolioProbabilityStats {
   lottery: LotteryType;
   totalGames: number;
@@ -119,6 +125,7 @@ export interface PortfolioProbabilityStats {
 
   anyPrizeOddsOneIn: number;
   anyPrizeProbability: number;
+  prizeTiers: PrizeTierProbability[];
 
   // Campos legados para compatibilidade reversa
   senaProbability: number;
@@ -275,6 +282,22 @@ export function calculatePortfolioProbability(
   const tier3Name = isLotofacil ? '13 Acertos (R$ 30 fixo)' : (isMaisMilionaria ? 'Faixa 3 (5 Dezenas + 2 Trevos)' : 'Quadra (4 acertos)');
   const tier4Name = isLotofacil ? '12 Acertos (R$ 12 fixo)' : (isMaisMilionaria ? 'Faixa 4 (5 Dezenas + 1/0 Trevo)' : undefined);
   const tier5Name = isLotofacil ? '11 Acertos (R$ 6 fixo)' : (isMaisMilionaria ? 'Faixa 5 (4 Dezenas + 2 Trevos)' : undefined);
+  const prizeTierNames = isMaisMilionaria
+    ? [
+        'Faixa 1: 6 dezenas + 2 trevos',
+        'Faixa 2: 6 dezenas + 1 ou 0 trevos',
+        'Faixa 3: 5 dezenas + 2 trevos',
+        'Faixa 4: 5 dezenas + 1 ou 0 trevos',
+        'Faixa 5: 4 dezenas + 2 trevos',
+        'Faixa 6: 4 dezenas + 1 ou 0 trevos',
+        'Faixa 7: 3 dezenas + 2 trevos',
+        'Faixa 8: 3 dezenas + 1 trevo',
+        'Faixa 9: 2 dezenas + 2 trevos',
+        'Faixa 10: 2 dezenas + 1 trevo'
+      ]
+    : isLotofacil
+      ? ['15 acertos', '14 acertos', '13 acertos', '12 acertos', '11 acertos']
+      : ['Sena (6 acertos)', 'Quina (5 acertos)', 'Quadra (4 acertos)'];
 
   const tier1Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_15) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_JACKPOT) : formatBRL(AVERAGE_PRIZE_SENA));
   const tier2Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_14) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA2) : formatBRL(AVERAGE_PRIZE_QUINA));
@@ -318,6 +341,11 @@ export function calculatePortfolioProbability(
       tier5EstimatedPrize: isLotofacil ? 'R$ 6,00' : (isMaisMilionaria ? 'Variável' : 'N/A'),
       anyPrizeOddsOneIn: +singleAnyPrizeOdds.toFixed(1),
       anyPrizeProbability: singlePrizeProbabilities.anyPrize,
+      prizeTiers: singlePrizeProbabilities.tiers.map((probability, index) => ({
+        name: prizeTierNames[index],
+        probability,
+        oddsOneIn: oddsOneIn(probability)
+      })),
       senaProbability: singlePrizeProbabilities.tiers[0],
       senaOddsOneIn: singleOddsTier1,
       senaMultiplierVsSingle: 1,
@@ -479,6 +507,17 @@ export function calculatePortfolioProbability(
   const tier5ProbSingle = singlePrizeProbabilities.tiers[4] || 0;
   const tier5ExpectedHits = uniqueCombosCount * tier5ProbSingle;
   const tier5Prob = tier5ProbSingle ? Math.min(0.999999, 1 - Math.exp(-tier5ExpectedHits)) : 0;
+  const portfolioTierProbabilities = singlePrizeProbabilities.tiers.map((singleProbability, index) => {
+    if (index === 0) return tier1Prob;
+    return singleProbability > 0
+      ? Math.min(0.999999, 1 - Math.exp(-uniqueCombosCount * singleProbability))
+      : 0;
+  });
+  const prizeTiers: PrizeTierProbability[] = portfolioTierProbabilities.map((probability, index) => ({
+    name: prizeTierNames[index],
+    probability,
+    oddsOneIn: oddsOneIn(probability)
+  }));
   const tier5OddsOneIn = tier5Prob > 0 ? Math.max(1, Math.round(1 / tier5Prob)) : 0;
 
   // Chance de qualquer prêmio: aproximação de Poisson para a carteira, não valor exato.
@@ -609,6 +648,7 @@ export function calculatePortfolioProbability(
     tier5EstimatedPrize: isLotofacil ? 'R$ 6,00 (Fixo)' : (isMaisMilionaria ? 'Variável' : 'N/A'),
     anyPrizeOddsOneIn: typeof anyPrizeOddsOneIn === 'number' ? anyPrizeOddsOneIn : 1,
     anyPrizeProbability: anyPrizeProb,
+    prizeTiers,
     senaProbability: tier1Prob,
     senaOddsOneIn: tier1OddsOneIn,
     senaMultiplierVsSingle: tier1Multiplier,
