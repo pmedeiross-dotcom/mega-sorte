@@ -40,7 +40,7 @@ export const FIXED_PRIZE_LOTOFACIL_11 = 6;         // Fixo R$ 6,00
 
 // Concursos por ano de cada modalidade
 export const DRAWS_PER_YEAR_MEGA_SENA = 156;       // 3 por semana (ter, qui, sab)
-export const DRAWS_PER_YEAR_MAIS_MILIONARIA = 104; // 2 por semana (qua, sab)
+export const DRAWS_PER_YEAR_MAIS_MILIONARIA = 104; // 2 por semana (qua, sex)
 export const DRAWS_PER_YEAR_LOTOFACIL = 312;       // 6 por semana (seg a sab)
 
 // Função combinatória C(n, k)
@@ -83,6 +83,7 @@ export const BET_COST_BY_SIZE_LOTOFACIL: Record<number, number> = {
 export interface PortfolioProbabilityStats {
   lottery: LotteryType;
   totalGames: number;
+  invalidGamesCount: number;
   totalCombinations: number; // Equivalentes de aposta simples
   uniqueCombinations: number;
   totalCost: number; // Custo em R$ para registrar todos os jogos
@@ -204,6 +205,26 @@ export function calculatePortfolioProbability(
 ): PortfolioProbabilityStats {
   const isLotofacil = lottery === 'lotofacil';
   const isMaisMilionaria = lottery === 'maismilionaria';
+  const inputBets = Array.isArray(savedBets) ? savedBets : [];
+  const validSavedBets = inputBets.filter(bet => {
+    if (!bet || !Array.isArray(bet.numbers)) return false;
+    if (bet.lottery && bet.lottery !== lottery) return false;
+    const numbers = bet.numbers;
+    const minNumbers = isLotofacil ? 15 : 6;
+    const maxNumbers = isLotofacil ? 20 : (isMaisMilionaria ? 12 : 20);
+    const maxNumber = isLotofacil ? 25 : (isMaisMilionaria ? 50 : 60);
+    if (numbers.length < minNumbers || numbers.length > maxNumbers) return false;
+    if (new Set(numbers).size !== numbers.length) return false;
+    if (!numbers.every(n => Number.isInteger(n) && n >= 1 && n <= maxNumber)) return false;
+    if (isMaisMilionaria) {
+      const trevos = bet.trevos;
+      if (!Array.isArray(trevos) || trevos.length < 2 || trevos.length > 6) return false;
+      if (new Set(trevos).size !== trevos.length) return false;
+      if (!trevos.every(t => Number.isInteger(t) && t >= 1 && t <= 6)) return false;
+    }
+    return true;
+  });
+  const invalidGamesCount = inputBets.length - validSavedBets.length;
 
   // Parâmetros do Universo por Loteria
   let maxUniverse = 60;
@@ -259,7 +280,7 @@ export function calculatePortfolioProbability(
   const tier2Prize = isLotofacil ? formatBRL(AVERAGE_PRIZE_LOTOFACIL_14) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA2) : formatBRL(AVERAGE_PRIZE_QUINA));
   const tier3Prize = isLotofacil ? formatBRL(FIXED_PRIZE_LOTOFACIL_13) : (isMaisMilionaria ? formatBRL(AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA3) : formatBRL(AVERAGE_PRIZE_QUADRA));
 
-  if (!savedBets || savedBets.length === 0) {
+  if (validSavedBets.length === 0) {
     const senaProb = singlePrizeProbabilities.tiers[0];
     const quinaProb = singlePrizeProbabilities.tiers[1];
     const quadraProb = singlePrizeProbabilities.tiers[2];
@@ -268,6 +289,7 @@ export function calculatePortfolioProbability(
     return {
       lottery,
       totalGames: 0,
+      invalidGamesCount,
       totalCombinations: 0,
       uniqueCombinations: 0,
       totalCost: 0,
@@ -345,7 +367,7 @@ export function calculatePortfolioProbability(
   let totalSum = 0;
   let plausibleCount = 0;
 
-  savedBets.forEach(bet => {
+  validSavedBets.forEach(bet => {
     const nums = bet.numbers;
     const len = nums.length;
 
@@ -545,7 +567,7 @@ export function calculatePortfolioProbability(
     }
 
     if (plausibilityPercentage < 100) {
-      recommendationTips.push(`Atenção: ${savedBets.length - plausibleCount} aposta(s) apresentam sequências anômalas (ex: 4+ seguidos ou extremos).`);
+      recommendationTips.push(`Atenção: ${validSavedBets.length - plausibleCount} aposta(s) apresentam sequências anômalas (ex: 4+ seguidos ou extremos).`);
     } else {
       recommendationTips.push(`100% dos seus jogos estão centralizados no Cluster de Alta Plausibilidade Histórica.`);
     }
@@ -557,7 +579,8 @@ export function calculatePortfolioProbability(
 
   return {
     lottery,
-    totalGames: savedBets.length,
+    totalGames: validSavedBets.length,
+    invalidGamesCount,
     totalCombinations: totalEquivCombos,
     uniqueCombinations: uniqueCombosCount,
     totalCost,
