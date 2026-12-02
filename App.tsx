@@ -4399,7 +4399,7 @@ const App: React.FC = () => {
             lottery={currentLottery}
             onSaveBatchBets={(games, reason) => {
               games.forEach(g => {
-                saveBet('smart_rules', g, reason);
+                saveBet('smart_rules', g.numbers, reason, undefined, undefined, g.trevos);
               });
               showToast(`${games.length} jogos do fechamento adicionados à sua carteira com sucesso!`, 'success');
               openMyGames('history');
