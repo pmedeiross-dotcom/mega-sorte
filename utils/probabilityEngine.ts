@@ -487,31 +487,32 @@ export function calculatePortfolioProbability(
   // Esta estimativa não é uma probabilidade exata da carteira.
   const tier2ProbSingle = singlePrizeProbabilities.tiers[1];
   const tier2ExpectedHits = uniqueCombosCount * tier2ProbSingle;
-  const tier2Prob = Math.min(0.999999, 1 - Math.exp(-tier2ExpectedHits));
+  const tier2Prob = uniqueCombosCount === 1 ? tier2ProbSingle : Math.min(0.999999, 1 - Math.exp(-tier2ExpectedHits));
   const tier2OddsOneIn = tier2Prob > 0 ? Math.max(1, Math.round(1 / tier2Prob)) : 0;
   const tier2Multiplier = +(tier2Prob / tier2ProbSingle).toFixed(1);
 
   // Tier 3
   const tier3ProbSingle = singlePrizeProbabilities.tiers[2];
   const tier3ExpectedHits = uniqueCombosCount * tier3ProbSingle;
-  const tier3Prob = Math.min(0.999999, 1 - Math.exp(-tier3ExpectedHits));
+  const tier3Prob = uniqueCombosCount === 1 ? tier3ProbSingle : Math.min(0.999999, 1 - Math.exp(-tier3ExpectedHits));
   const tier3OddsOneIn = tier3Prob > 0 ? Math.max(1, Math.round(1 / tier3Prob)) : 0;
   const tier3Multiplier = +(tier3Prob / tier3ProbSingle).toFixed(1);
 
   // Tier 4 & 5 (Lotofácil / +Milionária)
   const tier4ProbSingle = singlePrizeProbabilities.tiers[3] || 0;
   const tier4ExpectedHits = uniqueCombosCount * tier4ProbSingle;
-  const tier4Prob = tier4ProbSingle ? Math.min(0.999999, 1 - Math.exp(-tier4ExpectedHits)) : 0;
+  const tier4Prob = tier4ProbSingle ? (uniqueCombosCount === 1 ? tier4ProbSingle : Math.min(0.999999, 1 - Math.exp(-tier4ExpectedHits))) : 0;
   const tier4OddsOneIn = tier4Prob > 0 ? Math.max(1, Math.round(1 / tier4Prob)) : 0;
 
   const tier5ProbSingle = singlePrizeProbabilities.tiers[4] || 0;
   const tier5ExpectedHits = uniqueCombosCount * tier5ProbSingle;
-  const tier5Prob = tier5ProbSingle ? Math.min(0.999999, 1 - Math.exp(-tier5ExpectedHits)) : 0;
+  const tier5Prob = tier5ProbSingle ? (uniqueCombosCount === 1 ? tier5ProbSingle : Math.min(0.999999, 1 - Math.exp(-tier5ExpectedHits))) : 0;
   const portfolioTierProbabilities = singlePrizeProbabilities.tiers.map((singleProbability, index) => {
     if (index === 0) return tier1Prob;
-    return singleProbability > 0
-      ? Math.min(0.999999, 1 - Math.exp(-uniqueCombosCount * singleProbability))
-      : 0;
+    if (singleProbability <= 0) return 0;
+    return uniqueCombosCount === 1
+      ? singleProbability
+      : Math.min(0.999999, 1 - Math.exp(-uniqueCombosCount * singleProbability));
   });
   const prizeTiers: PrizeTierProbability[] = portfolioTierProbabilities.map((probability, index) => ({
     name: prizeTierNames[index],
@@ -523,7 +524,9 @@ export function calculatePortfolioProbability(
   // Chance de qualquer prêmio: aproximação de Poisson para a carteira, não valor exato.
   const anyPrizeSingleProb = singlePrizeProbabilities.anyPrize;
   const anyPrizeExpectedHits = uniqueCombosCount * anyPrizeSingleProb;
-  const anyPrizeProb = Math.min(0.999999, 1 - Math.exp(-anyPrizeExpectedHits));
+  const anyPrizeProb = uniqueCombosCount === 1
+    ? anyPrizeSingleProb
+    : Math.min(0.999999, 1 - Math.exp(-anyPrizeExpectedHits));
   const anyPrizeOddsOneIn = anyPrizeProb > 0 ? Math.max(1, +(1 / anyPrizeProb).toFixed(1)) : 0;
 
   // 3. Projeção de Tempo em Anos
@@ -683,7 +686,9 @@ export function calculatePortfolioProbability(
     plausibilityPercentage,
     recommendationVerdict,
     recommendationTips,
-    probabilityDisclaimer: 'Probabilidade da faixa principal calculada exatamente pela quantidade de combinações distintas. Probabilidades de faixas inferiores e de qualquer prêmio em carteiras com vários bilhetes usam aproximação de Poisson; bilhetes sobrepostos não são eventos independentes.'
+    probabilityDisclaimer: uniqueCombosCount > 1
+      ? 'Probabilidade da faixa principal calculada exatamente pela quantidade de combinações distintas. Para mais de uma combinação, probabilidades das faixas inferiores e de qualquer prêmio são estimativas de Poisson; bilhetes sobrepostos não são eventos independentes.'
+      : 'Carteira com uma combinação distinta: probabilidades das faixas calculadas exatamente como em uma aposta simples.'
   };
 }
 
