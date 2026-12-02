@@ -5,6 +5,8 @@ import {
   combination
 } from '../utils/lotteryMath';
 import { generateWheeling } from '../utils/wheelingEngine';
+import { calculatePortfolioProbability } from '../utils/probabilityEngine';
+import { Bet } from '../types';
 
 function assert(condition: boolean, message: string): void {
   if (!condition) throw new Error(`FAIL: ${message}`);
@@ -52,5 +54,41 @@ assert(megaWheel.guaranteeVerified === false, 'não declarar garantia para cober
 assert((megaWheel.coverageAudit?.covered || 0) <= 900 && (megaWheel.coverageAudit?.covered || 0) < 4845, 'cobertura limitada não pode ser apresentada como total');
 const millionariaWheel = generateWheeling([1,2,3,4,5,6,7,8], 'quadra_if_4', 'maismilionaria');
 assert(millionariaWheel.gamesCount === 0 && millionariaWheel.guaranteeVerified === false, '+Milionária falha de forma segura sem trevos');
+
+const makeBet = (id: string, numbers: number[], trevos?: number[], lottery?: 'megasena' | 'lotofacil' | 'maismilionaria') => ({
+  id, numbers, trevos, lottery, createdAt: 0, type: 'manual' as const,
+  sum: numbers.reduce((a, b) => a + b, 0), sumStatus: 'ideal' as const
+}) as Bet;
+
+const megaPortfolio = calculatePortfolioProbability([makeBet('mega-1', [1,2,3,4,5,6], undefined, 'megasena')], 'megasena');
+assert(megaPortfolio.totalGames === 1 && megaPortfolio.uniqueCombinations === 1, 'carteira Mega-Sena simples válida');
+near(megaPortfolio.totalCost, 6, 0.000001, 'custo Mega-Sena simples');
+const invalidMega = calculatePortfolioProbability([
+  makeBet('mega-dup', [1,2,3,4,5,5], undefined, 'megasena'),
+  makeBet('mega-range', [1,2,3,4,5,61], undefined, 'megasena')
+], 'megasena');
+assert(invalidMega.totalGames === 0 && invalidMega.invalidGamesCount === 2, 'bilhetes Mega-Sena inválidos rejeitados');
+
+const millionariaSimple = calculatePortfolioProbability([
+  makeBet('mais-1', [1,2,3,4,5,6], [1,2], 'maismilionaria')
+], 'maismilionaria');
+assert(millionariaSimple.totalGames === 1 && millionariaSimple.uniqueCombinations === 1, '+Milionária exige e considera trevos');
+near(millionariaSimple.totalCost, 6, 0.000001, 'custo +Milionária simples');
+near(millionariaSimple.tier1Probability, 1 / 238360500, 1e-15, 'probabilidade de jackpot +Milionária');
+const millionariaMultiple = calculatePortfolioProbability([
+  makeBet('mais-multiple', [1,2,3,4,5,6,7], [1,2,3], 'maismilionaria')
+], 'maismilionaria');
+assert(millionariaMultiple.uniqueCombinations === 21, '7 dezenas e 3 trevos geram 21 combinações simples');
+near(millionariaMultiple.totalCost, 126, 0.000001, 'custo múltiplo +Milionária');
+const millionariaWithoutTrevos = calculatePortfolioProbability([
+  makeBet('mais-no-trevos', [1,2,3,4,5,6], undefined, 'maismilionaria')
+], 'maismilionaria');
+assert(millionariaWithoutTrevos.totalGames === 0 && millionariaWithoutTrevos.invalidGamesCount === 1, '+Milionária sem trevos rejeitada');
+
+const lotofacilPortfolio = calculatePortfolioProbability([
+  makeBet('loto-1', Array.from({length:15}, (_,i)=>i+1), undefined, 'lotofacil')
+], 'lotofacil');
+assert(lotofacilPortfolio.totalGames === 1 && lotofacilPortfolio.uniqueCombinations === 1, 'carteira Lotofácil simples válida');
+near(lotofacilPortfolio.totalCost, 3.5, 0.000001, 'custo Lotofácil simples');
 
 console.log('PASS: núcleo matemático (3 modalidades), probabilidades exatas e auditoria de fechamentos.');
