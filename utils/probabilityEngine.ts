@@ -28,9 +28,6 @@ export const AVERAGE_PRIZE_SENA = 42000000; // R$ 42 Milhões
 export const AVERAGE_PRIZE_QUINA = 48500;   // R$ 48.500
 export const AVERAGE_PRIZE_QUADRA = 890;    // R$ 890
 
-export const AVERAGE_PRIZE_MAIS_MILIONARIA_JACKPOT = 25000000; // R$ 25 Milhões
-export const AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA2 = 180000;   // 6 acertos + 1 ou 0 trevo
-export const AVERAGE_PRIZE_MAIS_MILIONARIA_FAIXA3 = 35000;    // 5 acertos + 2 trevos
 
 export const AVERAGE_PRIZE_LOTOFACIL_15 = 1800000; // ~R$ 1.8 Milhão
 export const AVERAGE_PRIZE_LOTOFACIL_14 = 1500;    // ~R$ 1.500
