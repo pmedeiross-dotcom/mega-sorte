@@ -166,7 +166,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
                   ? 'bg-amber-500/20 text-amber-300 border-amber-400/30' 
                   : 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
               }`}>
-                Matrizes de Cobertura Reduzida
+                {isMaisMilionaria ? 'Fechamento Combinatório Completo' : 'Matrizes de Cobertura Reduzida'}
               </span>
               <span className="text-xs text-slate-300">
                 Cobertura combinatória auditada
