@@ -322,16 +322,16 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
             <div>
               <div className="flex items-center space-x-2">
                 <span className="text-[10px] font-black uppercase tracking-wider text-indigo-300 bg-indigo-500/20 px-2 py-0.5 rounded-full">
-                  Filtro de Plausibilidade Histórica
+                  Índice de Conformidade Histórica
                 </span>
                 <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
                   stats.plausibilityPercentage >= 80 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
                 }`}>
-                  {stats.plausibilityPercentage}% no Cluster Central
+                  {stats.plausibilityPercentage}% de conformidade
                 </span>
               </div>
               <h3 className="text-base font-black text-white mt-0.5">
-                Plausibilidade de Conjunto: Por que sequências como 1, 2, 3, 4, 5, 6 são anômalas?
+                Padrões históricos: como sua combinação se compara aos resultados anteriores?
               </h3>
             </div>
           </div>
@@ -349,15 +349,15 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
         {/* Resumo da Carteira Salva em Relação ao Cluster */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5">
-            <span className="text-[10px] font-bold uppercase text-slate-400 block">Jogos no Cluster Central (Top 80% Caixa)</span>
+            <span className="text-[10px] font-bold uppercase text-slate-400 block">Apostas com padrões históricos frequentes</span>
             <p className="text-lg font-black text-emerald-400 mt-0.5">{stats.plausibleGamesCount} de {stats.totalGames} apostas</p>
-            <p className="text-[11px] text-slate-300">Conformes com a Curva de Gauss e Vizinhança</p>
+            <p className="text-[11px] text-slate-300">Indicador descritivo, não uma previsão</p>
           </div>
 
           <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5">
-            <span className="text-[10px] font-bold uppercase text-slate-400 block">Jogos com Padrões Anômalos</span>
+            <span className="text-[10px] font-bold uppercase text-slate-400 block">Apostas com padrões menos frequentes</span>
             <p className="text-lg font-black text-amber-400 mt-0.5">{stats.anomalousGamesCount} apostas</p>
-            <p className="text-[11px] text-slate-300">{stats.anomalousGamesCount === 0 ? 'Nenhum padrão extremo detectado' : 'Contêm sequências ou somas extremas'}</p>
+            <p className="text-[11px] text-slate-300">{stats.anomalousGamesCount === 0 ? 'Nenhum padrão extremo detectado' : 'Não significa menor chance individual de acerto'}</p>
           </div>
 
           <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5">
@@ -380,17 +380,17 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
           <div className="bg-white/5 border border-indigo-500/30 rounded-2xl p-4 sm:p-5 text-xs text-slate-200 space-y-2.5">
             <div className="flex items-center space-x-1.5 text-indigo-300 font-bold">
               <Info size={16} />
-              <span>Diferença entre Micro-Probabilidade e Macro-Estados Estruturais:</span>
+              <span>Probabilidade individual e frequência de padrões históricos:</span>
             </div>
             <p>
               No papel, uma combinação específica como <strong>01-02-03-04-05-06</strong> tem a mesma probabilidade unitária exata de qualquer outro bilhete simples no vácuo ({isLotofacil ? '1 em 3.268.760' : isMaisMilionaria ? '1 em 238.360.500' : '1 em 50.063.860'}).
             </p>
             <p>
-              Porém, quando agrupamos as combinações em <strong>Classes de Equivalência (Clusters de Formato)</strong>, a realidade é dramaticamente assimétrica:
+              A frequência de uma classe depende de quantas combinações ela contém. Isso não muda a chance de um bilhete específico: todas as combinações válidas continuam equiprováveis em um sorteio justo.
             </p>
             <ul className="list-disc pl-5 space-y-1 text-slate-300">
               <li>
-                <strong>O Macro-Estado &quot;6 números consecutivos seguidos&quot;:</strong> Contém apenas <strong>55 combinações</strong> em mais de 50 milhões (0,000109%). A probabilidade de um sorteio cair nessa classe é praticamente nula.
+                <strong>O Macro-Estado &quot;6 números consecutivos seguidos&quot;:</strong> Contém apenas <strong>55 combinações</strong> em mais de 50 milhões (0,000109%). Essa classe é rara no conjunto de todos os resultados possíveis, mas cada bilhete individual continua com a mesma chance que qualquer outro.
               </li>
               <li>
                 <strong>O Macro-Estado &quot;Cluster de Máxima Densidade&quot; (Soma entre {isLotofacil ? '180 e 220' : isMaisMilionaria ? '120 e 185' : '160 e 240'}, no máximo 1 dupla consecutiva, paridade equilibrada):</strong> Contém <strong>mais de 82%</strong> de todos os concursos reais sorteados na história da Caixa Econômica Federal.
