@@ -508,12 +508,12 @@ export function calculatePortfolioProbability(
   const topCovered = top10List.filter(n => distinctNumbersSet.has(n));
   const topHistoricalMissing = top10List.filter(n => !distinctNumbersSet.has(n));
 
-  const averageSum = Math.round(totalSum / savedBets.length);
-  const sumInGoldZonePercentage = Math.round((goldZoneCount / savedBets.length) * 100);
-  const balancedParityPercentage = Math.round((balancedParityCount / savedBets.length) * 100);
+  const averageSum = Math.round(totalSum / validSavedBets.length);
+  const sumInGoldZonePercentage = Math.round((goldZoneCount / validSavedBets.length) * 100);
+  const balancedParityPercentage = Math.round((balancedParityCount / validSavedBets.length) * 100);
 
   // 6. Taxa de Redundância e Eficiência
-  const redundancyRate = savedBets.length > 1 && totalEquivCombos > 0
+  const redundancyRate = validSavedBets.length > 1 && totalEquivCombos > 0
     ? Math.max(0, Math.min(100, Math.round((1 - (uniqueCombosCount / totalEquivCombos)) * 100)))
     : 0;
 
@@ -522,7 +522,7 @@ export function calculatePortfolioProbability(
   const scoreGold = sumInGoldZonePercentage;
   const scoreParity = balancedParityPercentage;
   const scoreTop = (topCovered.length / 10) * 100;
-  const plausibilityPercentage = Math.round((plausibleCount / savedBets.length) * 100);
+  const plausibilityPercentage = Math.round((plausibleCount / validSavedBets.length) * 100);
 
   const efficiencyScore = Math.round(
     (scoreCoverage * 0.30) + 
@@ -548,7 +548,7 @@ export function calculatePortfolioProbability(
     }
 
     if (plausibilityPercentage < 100) {
-      recommendationTips.push(`${savedBets.length - plausibleCount} aposta(s) com anomalias de sequência ou moldura. Ajuste para o cluster de alta densidade.`);
+      recommendationTips.push(`${validSavedBets.length - plausibleCount} aposta(s) com anomalias de sequência ou moldura. Ajuste para o cluster de alta densidade.`);
     } else {
       recommendationTips.push(`100% dos seus jogos pertencem ao Cluster Central de Máxima Plausibilidade da Lotofácil.`);
     }
@@ -639,7 +639,7 @@ export function calculatePortfolioProbability(
     redundancyRate,
     efficiencyScore,
     plausibleGamesCount: plausibleCount,
-    anomalousGamesCount: savedBets.length - plausibleCount,
+    anomalousGamesCount: validSavedBets.length - plausibleCount,
     plausibilityPercentage,
     recommendationVerdict,
     recommendationTips,
