@@ -86,9 +86,12 @@ export function auditCombinatorialCoverage(
   requiredHits: number
 ): CoverageAudit {
   const uniquePool = [...new Set(pool)].sort((a, b) => a - b);
-  const targets = new Set<string>();
+  if (!Number.isInteger(requiredHits) || requiredHits < 0 || requiredHits > uniquePool.length) {
+    return { covered: 0, total: 0, percentage: 0, complete: false };
+  }
+  const poolSet = new Set(uniquePool);
   const covered = new Set<string>();
-  const enumerate = (values: number[], size: number, visit: (subset: number[]) => void) => {
+  const enumerateTicket = (values: number[], size: number, visit: (subset: number[]) => void) => {
     const current: number[] = [];
     const walk = (start: number) => {
       if (current.length === size) { visit([...current]); return; }
@@ -99,15 +102,14 @@ export function auditCombinatorialCoverage(
       }
     };
     if (size === 0) visit([]);
-    else if (size > 0 && size <= values.length) walk(0);
+    else if (size <= values.length) walk(0);
   };
-  enumerate(uniquePool, requiredHits, subset => targets.add(subset.join('-')));
   for (const ticket of tickets) {
-    const valid = [...new Set(ticket)].filter(n => uniquePool.includes(n));
-    enumerate(valid, requiredHits, subset => covered.add(subset.join('-')));
+    const valid = [...new Set(ticket)].filter(n => poolSet.has(n));
+    enumerateTicket(valid, requiredHits, subset => covered.add(subset.join('-')));
   }
-  const total = targets.size;
-  const count = [...targets].filter(key => covered.has(key)).length;
+  const total = combination(uniquePool.length, requiredHits);
+  const count = Math.min(total, covered.size);
   return {
     covered: count,
     total,
