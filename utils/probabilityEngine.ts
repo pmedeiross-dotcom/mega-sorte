@@ -164,6 +164,7 @@ export interface PortfolioProbabilityStats {
   // Resumo de recomendação
   recommendationVerdict: string;
   recommendationTips: string[];
+  probabilityDisclaimer?: string;
 }
 
 /**
@@ -287,11 +288,11 @@ export function calculatePortfolioProbability(
       tier3EstimatedPrize: tier3Prize,
       tier4Name,
       tier4OddsOneIn: singleOddsTier4,
-      tier4Probability: singleOddsTier4 ? (1 / singleOddsTier4) : 0,
+      tier4Probability: singlePrizeProbabilities.tiers[3] || 0,
       tier4EstimatedPrize: isLotofacil ? 'R$ 12,00' : 'R$ 1.800',
       tier5Name,
       tier5OddsOneIn: singleOddsTier5,
-      tier5Probability: singleOddsTier5 ? (1 / singleOddsTier5) : 0,
+      tier5Probability: singlePrizeProbabilities.tiers[4] || 0,
       tier5EstimatedPrize: isLotofacil ? 'R$ 6,00' : 'R$ 250',
       anyPrizeOddsOneIn: +singleAnyPrizeOdds.toFixed(1),
       anyPrizeProbability: singlePrizeProbabilities.anyPrize,
@@ -424,53 +425,53 @@ export function calculatePortfolioProbability(
     }
   });
 
-  const uniqueCombosCount = Math.max(1, uniqueCombosSet.size);
+  const uniqueCombosCount = uniqueCombosSet.size;
 
   // 2. Probabilidades Exatas Multi-Tier
   const tier1Multiplier = uniqueCombosCount;
   const tier1Prob = Math.min(1, uniqueCombosCount * singlePrizeProbabilities.tiers[0]);
-  const tier1OddsOneIn = Math.max(1, Math.round(singleOddsTier1 / uniqueCombosCount));
+  const tier1OddsOneIn = uniqueCombosCount > 0 ? Math.max(1, Math.round(singleOddsTier1 / uniqueCombosCount)) : 0;
 
   // Tier 2: união estimada por Poisson; eventos de bilhetes distintos não são independentes.
   // Esta estimativa não é uma probabilidade exata da carteira.
   const tier2ProbSingle = singlePrizeProbabilities.tiers[1];
   const tier2ExpectedHits = uniqueCombosCount * tier2ProbSingle;
   const tier2Prob = Math.min(0.999999, 1 - Math.exp(-tier2ExpectedHits));
-  const tier2OddsOneIn = Math.max(1, Math.round(1 / tier2Prob));
+  const tier2OddsOneIn = tier2Prob > 0 ? Math.max(1, Math.round(1 / tier2Prob)) : 0;
   const tier2Multiplier = +(tier2Prob / tier2ProbSingle).toFixed(1);
 
   // Tier 3
   const tier3ProbSingle = singlePrizeProbabilities.tiers[2];
   const tier3ExpectedHits = uniqueCombosCount * tier3ProbSingle;
   const tier3Prob = Math.min(0.999999, 1 - Math.exp(-tier3ExpectedHits));
-  const tier3OddsOneIn = Math.max(1, Math.round(1 / tier3Prob));
+  const tier3OddsOneIn = tier3Prob > 0 ? Math.max(1, Math.round(1 / tier3Prob)) : 0;
   const tier3Multiplier = +(tier3Prob / tier3ProbSingle).toFixed(1);
 
   // Tier 4 & 5 (Lotofácil / +Milionária)
   const tier4ProbSingle = singlePrizeProbabilities.tiers[3] || 0;
   const tier4ExpectedHits = uniqueCombosCount * tier4ProbSingle;
   const tier4Prob = tier4ProbSingle ? Math.min(0.999999, 1 - Math.exp(-tier4ExpectedHits)) : 0;
-  const tier4OddsOneIn = tier4Prob ? Math.max(1, Math.round(1 / tier4Prob)) : 0;
+  const tier4OddsOneIn = tier4Prob > 0 ? Math.max(1, Math.round(1 / tier4Prob)) : 0;
 
   const tier5ProbSingle = singlePrizeProbabilities.tiers[4] || 0;
   const tier5ExpectedHits = uniqueCombosCount * tier5ProbSingle;
   const tier5Prob = tier5ProbSingle ? Math.min(0.999999, 1 - Math.exp(-tier5ExpectedHits)) : 0;
-  const tier5OddsOneIn = tier5Prob ? Math.max(1, Math.round(1 / tier5Prob)) : 0;
+  const tier5OddsOneIn = tier5Prob > 0 ? Math.max(1, Math.round(1 / tier5Prob)) : 0;
 
   // Chance de qualquer prêmio: aproximação de Poisson para a carteira, não valor exato.
   const anyPrizeSingleProb = singlePrizeProbabilities.anyPrize;
   const anyPrizeExpectedHits = uniqueCombosCount * anyPrizeSingleProb;
   const anyPrizeProb = Math.min(0.999999, 1 - Math.exp(-anyPrizeExpectedHits));
-  const anyPrizeOddsOneIn = Math.max(1, +(1 / anyPrizeProb).toFixed(1));
+  const anyPrizeOddsOneIn = anyPrizeProb > 0 ? Math.max(1, +(1 / anyPrizeProb).toFixed(1)) : 0;
 
   // 3. Projeção de Tempo em Anos
-  const drawsForTier3 = Math.max(1, Math.round(tier3OddsOneIn));
+  const drawsForTier3 = tier3OddsOneIn > 0 ? Math.max(1, Math.round(tier3OddsOneIn)) : 0;
   const yearsForTier3 = +(drawsForTier3 / drawsPerYear).toFixed(1);
 
-  const drawsForTier2 = Math.max(1, Math.round(tier2OddsOneIn));
+  const drawsForTier2 = tier2OddsOneIn > 0 ? Math.max(1, Math.round(tier2OddsOneIn)) : 0;
   const yearsForTier2 = +(drawsForTier2 / drawsPerYear).toFixed(1);
 
-  const drawsForTier1 = Math.max(1, Math.round(tier1OddsOneIn));
+  const drawsForTier1 = tier1OddsOneIn > 0 ? Math.max(1, Math.round(tier1OddsOneIn)) : 0;
   const yearsForTier1 = +(drawsForTier1 / drawsPerYear).toFixed(0);
 
   // 4. Cobertura da Cartela
@@ -489,7 +490,7 @@ export function calculatePortfolioProbability(
   const balancedParityPercentage = Math.round((balancedParityCount / savedBets.length) * 100);
 
   // 6. Taxa de Redundância e Eficiência
-  const redundancyRate = savedBets.length > 1
+  const redundancyRate = savedBets.length > 1 && totalEquivCombos > 0
     ? Math.max(0, Math.min(100, Math.round((1 - (uniqueCombosCount / totalEquivCombos)) * 100)))
     : 0;
 
@@ -617,7 +618,8 @@ export function calculatePortfolioProbability(
     anomalousGamesCount: savedBets.length - plausibleCount,
     plausibilityPercentage,
     recommendationVerdict,
-    recommendationTips
+    recommendationTips,
+    probabilityDisclaimer: 'Probabilidade da faixa principal calculada exatamente pela quantidade de combinações distintas. Probabilidades de faixas inferiores e de qualquer prêmio em carteiras com vários bilhetes usam aproximação de Poisson; bilhetes sobrepostos não são eventos independentes.'
   };
 }
 
