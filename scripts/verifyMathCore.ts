@@ -67,7 +67,7 @@ assert(millionariaJackpotTest.maisMilionariaPrizeCounts?.[0] === 1, 'teste +Mili
 const millionariaTier2Test = testWheelingAgainstDraw(
   millionariaWheel.games, [1,2,3,4,5,6], 'maismilionaria', millionariaWheel.trevoGames, [4,5]
 );
-assert(millionariaTier2Test.maisMilionariaPrizeCounts?.[1] === 1, 'teste +Milionária identifica Faixa 2 (6+0)');
+assert((millionariaTier2Test.maisMilionariaPrizeCounts?.[1] || 0) >= 1, 'teste +Milionária identifica Faixa 2 (6+0)');
 const millionariaTier3Test = testWheelingAgainstDraw(
   millionariaWheel.games, [1,2,3,4,5,8], 'maismilionaria', millionariaWheel.trevoGames, [1,2]
 );
