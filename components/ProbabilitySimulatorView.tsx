@@ -356,12 +356,18 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
 
           <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5">
             <span className="text-[10px] font-bold uppercase text-slate-400 block">Chance de Qualquer Prêmio</span>
-            <p className="text-lg font-black text-cyan-300 mt-0.5">1 em {stats.anyPrizeOddsOneIn}</p>
+            <p className="text-lg font-black text-cyan-300 mt-0.5">{stats.anyPrizeProbability > 0 ? `1 em ${stats.anyPrizeOddsOneIn}` : "Sem combinações válidas"}</p>
             <p className="text-[11px] text-slate-300">
               {isLotofacil ? 'Probabilidade de pontuar (11 a 15 acertos)' : 'Probabilidade de atingir faixa premiada'}
             </p>
           </div>
         </div>
+
+        {stats.probabilityDisclaimer && (
+          <p className="text-[11px] leading-relaxed text-amber-100/90 bg-amber-950/30 border border-amber-400/20 rounded-xl px-3 py-2">
+            {stats.probabilityDisclaimer}
+          </p>
+        )}
 
         {/* Explicação Expandida se solicitado */}
         {showPlausibilityTheory && (
