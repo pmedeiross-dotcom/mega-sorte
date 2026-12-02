@@ -162,7 +162,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
                 Matrizes de Cobertura Reduzida
               </span>
               <span className="text-xs text-slate-300">
-                Economia de até 98% vs Aposta Caixa
+                Cobertura combinatória auditada
               </span>
             </div>
             <h2 className="text-xl sm:text-2xl font-black text-white mt-1 tracking-tight flex items-center gap-2">
@@ -171,8 +171,10 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
             </h2>
             <p className="text-xs text-slate-300 max-w-2xl mt-1 leading-relaxed">
               {isLotofacil
-                ? 'Jogue com grupos de 16 a 22 dezenas na Lotofácil pagando apenas uma fração do preço oficial da Caixa, com garantia matemática comprovada de 13 ou 14 acertos.'
-                : 'Jogue com mais dezenas (7 a 16 números) pagando apenas uma fração do preço oficial da Caixa, com garantia matemática comprovada de Quadra ou Quina.'}
+                ? 'Monte grupos de dezenas e confira a cobertura real de cada fechamento antes de considerar qualquer garantia.'
+                : isMaisMilionaria
+                  ? 'A auditoria de fechamentos da +Milionária está suspensa até que o gerador combine dezenas e trevos no mesmo bilhete.'
+                  : 'Monte grupos de dezenas e confira a cobertura real de cada fechamento antes de considerar qualquer garantia.'}
             </p>
           </div>
 
@@ -189,6 +191,20 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
           </div>
         </div>
       </div>
+
+      {wheelResult.guaranteeMessage && (
+        <div className={`rounded-2xl border p-4 text-sm ${wheelResult.guaranteeVerified ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-950'}`}>
+          <p className="font-black">
+            {wheelResult.guaranteeVerified ? 'Cobertura matemática comprovada' : 'Atenção: garantia não comprovada'}
+          </p>
+          <p className="mt-1">{wheelResult.guaranteeMessage}</p>
+          {wheelResult.coverageAudit && (
+            <p className="mt-1 text-xs">
+              Subconjuntos cobertos: {wheelResult.coverageAudit.covered.toLocaleString('pt-BR')} de {wheelResult.coverageAudit.total.toLocaleString('pt-BR')} ({wheelResult.coverageAudit.percentage.toFixed(2)}%)
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Cartela Interativa de Seleção das Dezenas do Fechamento */}
       <div className="bg-white rounded-3xl p-5 sm:p-7 border border-slate-200 shadow-sm space-y-4">
@@ -303,7 +319,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-slate-700/80 pb-4">
           <div>
             <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
-              Economia Financeira Comprovada
+              Comparativo de custos
             </span>
             <h3 className="text-lg sm:text-xl font-black text-white mt-0.5">
               Fechamento Econômico ({wheelResult.gamesCount} Jogos) vs Aposta Múltipla Caixa
@@ -323,22 +339,22 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block">Aposta Múltipla Oficial Caixa</span>
+            <span className="text-[10px] uppercase font-bold text-slate-400 block">Custo do desdobramento integral</span>
             <span className="text-xl font-black text-rose-400">{formatBRL(wheelResult.officialMultipleCost)}</span>
             <span className="text-[10px] text-slate-400 block">Exige bilhete único especial da Caixa</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-white/10 border border-emerald-500/30 space-y-1">
-            <span className="text-[10px] uppercase font-bold text-emerald-300 block">Fechamento Inteligente Reduzido</span>
+            <span className="text-[10px] uppercase font-bold text-emerald-300 block">Bilhetes gerados</span>
             <span className="text-xl font-black text-emerald-400">{formatBRL(wheelResult.economicWheelCost)}</span>
             <span className="text-[10px] text-emerald-200 block">{wheelResult.gamesCount} apostas simples de {isLotofacil ? '15' : '6'} dezenas</span>
           </div>
 
           <div className="p-4 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 space-y-1">
-            <span className="text-[10px] uppercase font-bold text-amber-300 block">Você Economiza:</span>
+            <span className="text-[10px] uppercase font-bold text-amber-300 block">Diferença de custo:</span>
             <span className="text-2xl font-black text-white">{formatBRL(wheelResult.savingsAmount)}</span>
             <span className="text-xs font-bold text-emerald-300 block">
-              Economia de {wheelResult.savingsPercent}% no seu bolso!
+              Diferença de {wheelResult.savingsPercent}% em relação ao desdobramento integral. Não representa cobertura equivalente.
             </span>
           </div>
         </div>
