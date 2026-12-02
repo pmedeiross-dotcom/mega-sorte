@@ -36,6 +36,7 @@ expectedMaisOdds.forEach((expected, index) => {
   assert(oddsOneIn(mais.tiers[index]) === expected, `+Milionária faixa ${index + 1}`);
 });
 near(mais.anyPrize * 100, 8.7796132329, 0.0000001, '+Milionária qualquer prêmio (%)');
+assert(Number((1 / mais.anyPrize).toFixed(1)) === 11.4, '+Milionária odds de qualquer prêmio');
 
 assert(combination(20, 4) === 4845, 'C(20,4)');
 assert(combination(60, 6) === 50063860, 'C(60,6)');
@@ -63,6 +64,12 @@ const makeBet = (id: string, numbers: number[], trevos?: number[], lottery?: 'me
 const megaPortfolio = calculatePortfolioProbability([makeBet('mega-1', [1,2,3,4,5,6], undefined, 'megasena')], 'megasena');
 assert(megaPortfolio.totalGames === 1 && megaPortfolio.uniqueCombinations === 1, 'carteira Mega-Sena simples válida');
 near(megaPortfolio.totalCost, 6, 0.000001, 'custo Mega-Sena simples');
+const duplicatedMegaPortfolio = calculatePortfolioProbability([
+  makeBet('mega-duplicate-1', [1,2,3,4,5,6], undefined, 'megasena'),
+  makeBet('mega-duplicate-2', [1,2,3,4,5,6], undefined, 'megasena')
+], 'megasena');
+assert(duplicatedMegaPortfolio.totalGames === 2 && duplicatedMegaPortfolio.uniqueCombinations === 1, 'bilhetes repetidos contam como custo, não como combinações distintas');
+near(duplicatedMegaPortfolio.tier1Probability, mega.tiers[0], 1e-15, 'duplicatas não dobram a chance da sena');
 const invalidMega = calculatePortfolioProbability([
   makeBet('mega-dup', [1,2,3,4,5,5], undefined, 'megasena'),
   makeBet('mega-range', [1,2,3,4,5,61], undefined, 'megasena')
