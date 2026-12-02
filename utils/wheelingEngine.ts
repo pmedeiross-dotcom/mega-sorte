@@ -79,6 +79,19 @@ export const WHEELING_PLANS_MEGA: WheelingPlan[] = [
   }
 ];
 
+export const WHEELING_PLANS_MAIS_MILIONARIA: WheelingPlan[] = [
+  {
+    id: 'total',
+    name: 'Desdobramento total de dezenas e trevos',
+    shortLabel: 'Fechamento total (6 dezenas + 2 trevos)',
+    targetGuarantee: 'Sena',
+    requiredHits: 6,
+    guaranteedHits: 6,
+    description: 'Gera todas as combinações de 6 dezenas combinadas com todos os pares de trevos selecionados. A cobertura total é auditada.',
+    recommended: true
+  }
+];
+
 export const WHEELING_PLANS_LOTOFACIL: WheelingPlan[] = [
   {
     id: 'quadra_if_6',
@@ -133,6 +146,8 @@ export interface WheelingResult {
   savingsAmount: number;        // Economia em R$
   savingsPercent: number;       // % de economia
   lottery: LotteryType;
+  trevoGames?: number[][];
+  trevoPoolNumbers?: number[];
   coverageAudit?: CoverageAudit;
   guaranteeVerified?: boolean;
   guaranteeMessage?: string;
@@ -245,7 +260,8 @@ function buildCoveringWheel(
 export function generateWheeling(
   poolNumbers: number[],
   guarantee: WheelingGuarantee,
-  lottery: LotteryType = 'megasena'
+  lottery: LotteryType = 'megasena',
+  trevoPoolNumbers: number[] = []
 ): WheelingResult {
   const sortedPool = Array.from(new Set(poolNumbers)).sort((a, b) => a - b);
   const poolSize = sortedPool.length;
@@ -272,15 +288,71 @@ export function generateWheeling(
     };
   }
 
-  // A +Milionária exige que cada bilhete combine dezenas E trevos.
-  // Como esta API recebe apenas dezenas, falha de forma segura em vez de
-  // apresentar um fechamento incompleto como garantia matemática.
+  // +Milionária: cada bilhete é o produto cartesiano de 6 dezenas por 2 trevos.
   if (isMaisMilionaria) {
+    const trevoPool = [...new Set(trevoPoolNumbers)].sort((a, b) => a - b);
+    const validTrevos = trevoPool.length >= 2 && trevoPool.length <= 6 &&
+      trevoPool.every(t => Number.isInteger(t) && t >= 1 && t <= 6);
+    if (poolSize < 6 || poolSize > 12 || !validTrevos) {
+      return {
+        poolNumbers: sortedPool, poolSize, guarantee, games: [], trevoGames: [],
+        trevoPoolNumbers: trevoPool, gamesCount: 0,
+        officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+        savingsPercent: 0, lottery, guaranteeVerified: false,
+        guaranteeMessage: 'Para a +Milionária, selecione de 6 a 12 dezenas e de 2 a 6 trevos válidos (1 a 6).'
+      };
+    }
+    if (guarantee !== 'total') {
+      return {
+        poolNumbers: sortedPool, poolSize, guarantee, games: [], trevoGames: [],
+        trevoPoolNumbers: trevoPool, gamesCount: 0,
+        officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+        savingsPercent: 0, lottery, guaranteeVerified: false,
+        guaranteeMessage: 'Na +Milionária, este simulador oferece fechamento total: todas as combinações de 6 dezenas e 2 trevos do grupo selecionado.'
+      };
+    }
+    const numberCombinations = getCombinations(sortedPool, 6);
+    const trevoCombinations = getCombinations(trevoPool, 2);
+    const totalTickets = numberCombinations.length * trevoCombinations.length;
+    const maxMaisMilionariaTickets = 2000;
+    if (totalTickets > maxMaisMilionariaTickets) {
+      return {
+        poolNumbers: sortedPool, poolSize, guarantee, games: [], trevoGames: [],
+        trevoPoolNumbers: trevoPool, gamesCount: 0,
+        officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
+        savingsPercent: 0, lottery, guaranteeVerified: false,
+        guaranteeMessage: `O fechamento total geraria ${totalTickets.toLocaleString('pt-BR')} bilhetes. O limite seguro desta tela é ${maxMaisMilionariaTickets}; reduza o grupo de dezenas ou trevos.`
+      };
+    }
+    const games: number[][] = [];
+    const trevoGames: number[][] = [];
+    for (const numbers of numberCombinations) {
+      for (const trevos of trevoCombinations) {
+        games.push(numbers);
+        trevoGames.push(trevos);
+      }
+    }
+    const uniqueTickets = new Set(games.map((numbers, index) =>
+      `${numbers.join('-')}|${(trevoGames[index] || []).join('-')}`
+    ));
+    const total = totalTickets;
+    const covered = uniqueTickets.size;
+    const coverageAudit: CoverageAudit = {
+      covered,
+      total,
+      percentage: total ? (covered / total) * 100 : 100,
+      complete: covered === total
+    };
+    const cost = totalTickets * singleTicketPrice;
     return {
-      poolNumbers: sortedPool, poolSize, guarantee, games: [], gamesCount: 0,
-      officialMultipleCost: 0, economicWheelCost: 0, savingsAmount: 0,
-      savingsPercent: 0, lottery, guaranteeVerified: false,
-      guaranteeMessage: 'Fechamento +Milionária indisponível nesta interface: o cálculo precisa incluir simultaneamente o pool e as combinações de 2 trevos.'
+      poolNumbers: sortedPool, poolSize, guarantee, games, trevoGames,
+      trevoPoolNumbers: trevoPool, gamesCount: totalTickets,
+      officialMultipleCost: cost, economicWheelCost: cost,
+      savingsAmount: 0, savingsPercent: 0, lottery,
+      coverageAudit, guaranteeVerified: coverageAudit.complete,
+      guaranteeMessage: coverageAudit.complete
+        ? `Fechamento total comprovado: ${covered.toLocaleString('pt-BR')} de ${total.toLocaleString('pt-BR')} combinações distintas de dezenas + trevos (100%).`
+        : `Fechamento incompleto: ${covered} de ${total} combinações cobertas.`
     };
   }
 
