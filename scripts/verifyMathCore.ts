@@ -121,6 +121,10 @@ const millionariaSimple = calculatePortfolioProbability([
 assert(millionariaSimple.totalGames === 1 && millionariaSimple.uniqueCombinations === 1, '+Milionária exige e considera trevos');
 near(millionariaSimple.totalCost, 6, 0.000001, 'custo +Milionária simples');
 near(millionariaSimple.tier1Probability, 1 / 238360500, 1e-15, 'probabilidade de jackpot +Milionária');
+assert(millionariaSimple.prizeTiers.length === 10, 'carteira +Milionária expõe as dez faixas');
+millionariaSimple.prizeTiers.forEach((tier, index) => {
+  near(tier.probability, mais.tiers[index], 1e-15, `probabilidade exata da Faixa ${index + 1} em uma combinação`);
+});
 const millionariaMultiple = calculatePortfolioProbability([
   makeBet('mais-multiple', [1,2,3,4,5,6,7], [1,2,3], 'maismilionaria')
 ], 'maismilionaria');
