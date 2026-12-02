@@ -441,10 +441,15 @@ export function generateWheeling(
 export function testWheelingAgainstDraw(
   wheelGames: number[][],
   drawnNumbers: number[],
-  lottery: LotteryType = 'megasena'
+  lottery: LotteryType = 'megasena',
+  wheelTrevoGames: number[][] = [],
+  drawnTrevos: number[] = []
 ) {
   const drawnSet = new Set(drawnNumbers);
+  const drawnTrevoSet = new Set(drawnTrevos);
   const isLotofacil = lottery === 'lotofacil';
+  const isMaisMilionaria = lottery === 'maismilionaria';
+  const maisMilionariaPrizeCounts = isMaisMilionaria ? Array(10).fill(0) as number[] : undefined;
 
   let tier1Count = 0; // Sena ou 15 acertos
   let tier2Count = 0; // Quina ou 14 acertos
@@ -457,6 +462,26 @@ export function testWheelingAgainstDraw(
     const hits = game.filter(n => drawnSet.has(n));
     const count = hits.length;
     if (count > maxHits) maxHits = count;
+
+    if (isMaisMilionaria && maisMilionariaPrizeCounts) {
+      const trevoHits = (wheelTrevoGames[idx] || []).filter(t => drawnTrevoSet.has(t)).length;
+      let prizeTier = -1;
+      if (count === 6 && trevoHits === 2) prizeTier = 0;
+      else if (count === 6 && trevoHits <= 1) prizeTier = 1;
+      else if (count === 5 && trevoHits === 2) prizeTier = 2;
+      else if (count === 5 && trevoHits <= 1) prizeTier = 3;
+      else if (count === 4 && trevoHits === 2) prizeTier = 4;
+      else if (count === 4 && trevoHits <= 1) prizeTier = 5;
+      else if (count === 3 && trevoHits === 2) prizeTier = 6;
+      else if (count === 3 && trevoHits === 1) prizeTier = 7;
+      else if (count === 2 && trevoHits === 2) prizeTier = 8;
+      else if (count === 2 && trevoHits === 1) prizeTier = 9;
+      if (prizeTier >= 0) maisMilionariaPrizeCounts[prizeTier]++;
+      return {
+        gameIndex: idx, game, hits, count, trevoHits,
+        trevos: wheelTrevoGames[idx] || [], prizeTier: prizeTier >= 0 ? prizeTier + 1 : null
+      };
+    }
 
     if (isLotofacil) {
       if (count === 15) tier1Count++;
@@ -486,7 +511,10 @@ export function testWheelingAgainstDraw(
     quadraCount: tier3Count,
     ternoCount: tier4Count,
     elevenCount: tier5Count,
-    totalPrized: tier1Count + tier2Count + tier3Count + (isLotofacil ? tier4Count + tier5Count : 0),
+    totalPrized: maisMilionariaPrizeCounts
+      ? maisMilionariaPrizeCounts.reduce((total, count) => total + count, 0)
+      : tier1Count + tier2Count + tier3Count + (isLotofacil ? tier4Count + tier5Count : 0),
+    maisMilionariaPrizeCounts,
     hitsPerGame
   };
 }
