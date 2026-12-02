@@ -416,7 +416,7 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
           <div>
             <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
               <Play size={18} className={isLotofacil ? 'text-purple-600' : 'text-emerald-600'} />
-              <span>3. Testar Desempenho do Fechamento</span>
+              <span>{isMaisMilionaria ? '4.' : '3.'} Testar Desempenho do Fechamento</span>
             </h3>
             <p className="text-xs text-slate-500">
               Confira quantos acertos este fechamento teria conquistado contra o último concurso ou um sorteio personalizado.
@@ -425,11 +425,13 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
 
           <div className="flex items-center gap-2">
             <button
+              disabled={isMaisMilionaria && (!latestDraw?.trevos || latestDraw.trevos.length !== 2)}
               onClick={() => setTestMode(testMode === 'latest' ? null : 'latest')}
               className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-colors cursor-pointer border ${
                 testMode === 'latest'
                   ? 'bg-emerald-600 text-white border-emerald-700'
                   : 'bg-slate-100 text-slate-800 border-slate-200 hover:bg-slate-200'
+              } ${isMaisMilionaria && (!latestDraw?.trevos || latestDraw.trevos.length !== 2) ? 'opacity-40 cursor-not-allowed' : ''}
               }`}
             >
               Testar com Último Sorteio Oficial #{latestDraw?.contestNumber}
@@ -445,6 +447,9 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
               {isMaisMilionaria ? 'Informar 6 Dezenas + 2 Trevos' : `Informar ${isLotofacil ? '15' : '6'} Dezenas`}
             </button>
           </div>
+          {isMaisMilionaria && (!latestDraw?.trevos || latestDraw.trevos.length !== 2) && (
+            <p className="text-[10px] text-amber-700">O último concurso ainda não contém os dois trevos no registro. Use o teste personalizado ou atualize o resultado oficial.</p>
+          )}
         </div>
 
         {testMode === 'custom' && (
