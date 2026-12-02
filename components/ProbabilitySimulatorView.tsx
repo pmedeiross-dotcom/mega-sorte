@@ -288,7 +288,7 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
               <span>Chance Real de Acerto para o Próximo Sorteio</span>
             </h2>
             <p className="text-xs sm:text-sm text-white/80 mt-1 max-w-2xl">
-              Cálculo combinatório exato baseado nas suas <strong>{stats.totalGames} apostas salvas da {lotteryTitle}</strong> ({stats.uniqueCombinations} combinações equivalentes).
+              Cálculo baseado em <strong>{stats.totalGames} apostas válidas da {lotteryTitle}</strong> ({stats.uniqueCombinations} combinações simples distintas).
             </p>
           </div>
 
@@ -305,6 +305,12 @@ export const ProbabilitySimulatorView: React.FC<ProbabilitySimulatorViewProps> =
           </div>
         </div>
       </div>
+
+      {stats.invalidGamesCount > 0 && (
+        <div className="rounded-xl border border-amber-400/30 bg-amber-950/20 px-4 py-3 text-sm text-amber-100">
+          {stats.invalidGamesCount} aposta(s) foram ignoradas porque têm quantidade, dezenas ou trevos inválidos para {lotteryTitle}.
+        </div>
+      )}
 
       {/* CARD DE TEORIA & FILTRO DE PLAUSIBILIDADE HISTÓRICA (Explicação 1,2,3,4,5,6) */}
       <div className="bg-gradient-to-r from-slate-900 to-slate-800 text-white rounded-3xl p-5 sm:p-6 shadow-md border border-slate-700 space-y-4">
