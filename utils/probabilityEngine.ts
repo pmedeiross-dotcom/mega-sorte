@@ -329,7 +329,8 @@ export function calculatePortfolioProbability(
       anomalousGamesCount: 0,
       plausibilityPercentage: 100,
       recommendationVerdict: `Nenhum jogo salvo na carteira de ${isLotofacil ? 'Lotofácil' : (isMaisMilionaria ? '+Milionária' : 'Mega-Sena')}.`,
-      recommendationTips: ["Adicione ou gere suas apostas no Gerador para simular a chance real."]
+      recommendationTips: ["Adicione ou gere suas apostas no Gerador para simular a chance real."],
+      probabilityDisclaimer: 'Probabilidades de uma aposta simples calculadas exatamente pelo espaço amostral oficial.'
     };
   }
 
@@ -430,7 +431,7 @@ export function calculatePortfolioProbability(
   // 2. Probabilidades Exatas Multi-Tier
   const tier1Multiplier = uniqueCombosCount;
   const tier1Prob = Math.min(1, uniqueCombosCount * singlePrizeProbabilities.tiers[0]);
-  const tier1OddsOneIn = uniqueCombosCount > 0 ? Math.max(1, Math.round(singleOddsTier1 / uniqueCombosCount)) : 0;
+  const tier1OddsOneIn = tier1Prob > 0 ? oddsOneIn(tier1Prob) : 0;
 
   // Tier 2: união estimada por Poisson; eventos de bilhetes distintos não são independentes.
   // Esta estimativa não é uma probabilidade exata da carteira.
