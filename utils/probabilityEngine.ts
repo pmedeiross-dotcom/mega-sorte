@@ -366,16 +366,24 @@ export function calculatePortfolioProbability(
         sub15.forEach(c => uniqueCombosSet.add(toComboKey(c)));
       }
     } else if (isMaisMilionaria) {
-      const equiv = combinations(len, 6);
-      totalEquivCombos += equiv;
-      const cost = equiv * OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA;
-      totalCost += cost;
-
-      if (len === 6) {
-        uniqueCombosSet.add(toComboKey(nums));
-      } else if (len > 6) {
-        const sub6 = getCombinations(nums, 6);
-        sub6.forEach(c => uniqueCombosSet.add(toComboKey(c)));
+      // Uma combinação válida da +Milionária inclui 6 dezenas E 2 trevos.
+      // Sem trevos não há como calcular custo, duplicidade ou probabilidade da aposta.
+      const selectedTrevos = Array.isArray(bet.trevos)
+        ? [...new Set(bet.trevos)].filter(t => Number.isInteger(t) && t >= 1 && t <= 6)
+        : [];
+      if (selectedTrevos.length >= 2 && selectedTrevos.length <= 6) {
+        const numberSelections = len === 6 ? [nums] : (len > 6 ? getCombinations(nums, 6) : []);
+        const trevoSelections = selectedTrevos.length === 2
+          ? [selectedTrevos]
+          : getCombinations(selectedTrevos, 2);
+        const equiv = numberSelections.length * trevoSelections.length;
+        totalEquivCombos += equiv;
+        totalCost += equiv * OFFICIAL_TICKET_PRICE_MAIS_MILIONARIA;
+        for (const numberSelection of numberSelections) {
+          for (const trevoSelection of trevoSelections) {
+            uniqueCombosSet.add(`${toComboKey(numberSelection)}|${toComboKey(trevoSelection)}`);
+          }
+        }
       }
     } else {
       // Mega-Sena
@@ -420,10 +428,11 @@ export function calculatePortfolioProbability(
 
   // 2. Probabilidades Exatas Multi-Tier
   const tier1Multiplier = uniqueCombosCount;
-  const tier1Prob = Math.min(0.999999, uniqueCombosCount / singleOddsTier1);
+  const tier1Prob = Math.min(1, uniqueCombosCount * singlePrizeProbabilities.tiers[0]);
   const tier1OddsOneIn = Math.max(1, Math.round(singleOddsTier1 / uniqueCombosCount));
 
-  // Tier 2
+  // Tier 2: união estimada por Poisson; eventos de bilhetes distintos não são independentes.
+  // Esta estimativa não é uma probabilidade exata da carteira.
   const tier2ProbSingle = singlePrizeProbabilities.tiers[1];
   const tier2ExpectedHits = uniqueCombosCount * tier2ProbSingle;
   const tier2Prob = Math.min(0.999999, 1 - Math.exp(-tier2ExpectedHits));
@@ -448,7 +457,7 @@ export function calculatePortfolioProbability(
   const tier5Prob = tier5ProbSingle ? Math.min(0.999999, 1 - Math.exp(-tier5ExpectedHits)) : 0;
   const tier5OddsOneIn = tier5Prob ? Math.max(1, Math.round(1 / tier5Prob)) : 0;
 
-  // Chance de qualquer prêmio
+  // Chance de qualquer prêmio: aproximação de Poisson para a carteira, não valor exato.
   const anyPrizeSingleProb = singlePrizeProbabilities.anyPrize;
   const anyPrizeExpectedHits = uniqueCombosCount * anyPrizeSingleProb;
   const anyPrizeProb = Math.min(0.999999, 1 - Math.exp(-anyPrizeExpectedHits));
