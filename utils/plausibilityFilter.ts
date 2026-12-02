@@ -1,20 +1,14 @@
 /**
- * Motor de Plausibilidade Histórica & Agrupamento de Máxima Densidade
- * 
- * Responde à questão fundamental:
- * "Combinações como 1, 2, 3, 4, 5, 6 podem ser sorteadas, mas qual é a plausibilidade real
- * quando consideramos a distribuição estatística e as classes de equivalência dos sorteios?"
- * 
- * Matemática:
- * Embora qualquer combinação unitária tenha exatamente 1/N de chance teórica no vácuo
- * (onde N = C(60,6) = 50.063.860 na Mega-Sena), os macro-estados estruturais (clusters)
- * têm probabilidades imensamente desiguais.
- * 
- * - O macro-estado "6 números consecutivos" contém apenas 55 combinações em 50 milhões (0,000109%).
- * - O macro-estado "0 ou 1 dupla consecutiva + Paridade 3P/3I ou 4P/2I + Soma 160 a 240"
- *   contém mais de 82% de todos os concursos reais já realizados pela Caixa Econômica Federal.
- * 
- * Este módulo filtra e centraliza apostas exclusivamente no Cluster de Alta Plausibilidade.
+ * Índice descritivo de conformidade histórica de combinações.
+ *
+ * IMPORTANTE: em um sorteio justo, toda combinação válida de uma modalidade
+ * tem exatamente a mesma probabilidade individual. Frequências de padrões
+ * históricos descrevem a distribuição observada dos resultados agregados;
+ * não tornam um bilhete individual mais ou menos provável no próximo sorteio.
+ *
+ * O score deste módulo é apenas um resumo de características históricas
+ * (sequências, soma, paridade e distribuição). Não é probabilidade, previsão,
+ * vantagem matemática ou critério capaz de aumentar a chance de premiação.
  */
 
 import { LotteryType } from '../types';
@@ -131,7 +125,7 @@ export function analyzeGamePlausibility(
         status: 'violated',
         scoreImpact: -50,
         title: 'Sequência Extrema / Anômala (≥ 4 seguidos)',
-        description: 'Combinações como 1,2,3,4,5,6 ou 10,11,12,13 pertencem a um macro-conjunto com menos de 0,001% de chance empírica.',
+        description: 'Sequências longas são raras no histórico agregado. Isso descreve a frequência da classe, não altera a probabilidade individual deste bilhete.'
         observed: `${maxConsecutive} números consecutivos seguidos (${consecutiveGroups.map(g => g.join('-')).join(', ')})`,
         expected: 'No máximo 1 dupla consecutiva (42,8% dos sorteios) ou dezenas isoladas (35,6%)'
       });
@@ -143,7 +137,7 @@ export function analyzeGamePlausibility(
         status: 'warning',
         scoreImpact: -25,
         title: 'Trinca Consecutiva (3 seguidos)',
-        description: 'Trincas consecutivas (ex: 12-13-14) ocorreram em menos de 3,5% de toda a história oficial da Caixa.',
+        description: 'Trincas consecutivas são menos frequentes no histórico agregado; cada combinação válida continua com a mesma probabilidade individual no próximo sorteio.'
         observed: '1 trinca consecutiva encontrada',
         expected: 'No máximo 1 dupla consecutiva (ex: 14-15)'
       });
@@ -312,7 +306,7 @@ export function analyzeGamePlausibility(
         status: 'violated',
         scoreImpact: -30,
         title: 'Hiper-Concentração na Mesma Dezena',
-        description: `Ter ${maxInSingleDecade} números na mesma dezena (ex: 01 a 10) representa menos de 0,05% dos sorteios.`,
+        description: `Essa concentração é rara no histórico agregado. A frequência do padrão não altera a chance individual de uma combinação válida.`
         observed: `${maxInSingleDecade} números no mesmo decênio`,
         expected: 'Máximo 2 a 3 números por decênio'
       });
@@ -324,7 +318,7 @@ export function analyzeGamePlausibility(
         status: 'warning',
         scoreImpact: -10,
         title: 'Concentração Moderada em 1 Dezena',
-        description: '4 números na mesma dezena têm probabilidade reduzida (~1,5%).',
+        description: 'Quatro números no mesmo decênio são menos frequentes no histórico agregado, sem alterar a chance individual do bilhete.'
         observed: `4 números no mesmo decênio`,
         expected: 'Distribuição em pelo menos 3 decênios'
       });
@@ -409,28 +403,28 @@ export function analyzeGamePlausibility(
 
   if (finalScore >= 80) {
     classification = 'alta';
-    badgeLabel = '🟢 Cluster Altamente Plausível (Top 80% Caixa)';
+    badgeLabel = '🟢 Alta conformidade histórica';
     badgeColor = 'bg-emerald-100 text-emerald-800 border-emerald-300';
-    summaryVerdict = 'Combinação perfeitamente centralizada no cluster onde ocorrem mais de 80% dos sorteios reais da história.';
-    recommendationToUser = 'Jogo estatisticamente calibrado. Mantém alta diversificação, soma equilibrada e vizinhança dentro da média.';
+    summaryVerdict = 'A combinação se aproxima dos padrões agregados mais frequentes no histórico. Isso não significa maior chance no próximo sorteio.';
+    recommendationToUser = 'O jogo apresenta características comuns no histórico. O índice é descritivo e não representa vantagem probabilística.';
   } else if (finalScore >= 60) {
     classification = 'moderada';
-    badgeLabel = '🟡 Plausibilidade Moderada';
+    badgeLabel = '🟡 Conformidade histórica moderada';
     badgeColor = 'bg-amber-100 text-amber-800 border-amber-300';
-    summaryVerdict = 'Combinação aceitável, mas com desvios em relação à maior densidade histórica.';
-    recommendationToUser = 'Considere auto-otimizar para ajustar a paridade ou a faixa de soma e aproximar da zona central de sorteios.';
+    summaryVerdict = 'A combinação apresenta alguns padrões menos frequentes no histórico agregado, sem alteração da probabilidade individual.';
+    recommendationToUser = 'A auto-otimização pode aproximar o jogo de padrões históricos, mas não aumenta sua probabilidade matemática de premiação.';
   } else {
     classification = 'anomala';
-    badgeLabel = '🔴 Combinação Anômala / Improvável';
+    badgeLabel = '🔴 Baixa conformidade histórica';
     badgeColor = 'bg-red-100 text-red-800 border-red-300';
-    summaryVerdict = 'Alerta de baixa plausibilidade: pertence a um macro-estado estrutural com frequência empírica ínfima (< 0,5% na história).';
-    recommendationToUser = 'Evite registrar este jogo na forma atual. Utilize o botão "Auto-Otimizar" para redistribuir as dezenas no cluster mais provável.';
+    summaryVerdict = 'O padrão é raro no histórico agregado. Uma combinação válida, mesmo rara, tem a mesma chance individual que qualquer outra.';
+    recommendationToUser = 'Não descarte o jogo por esse score. A auto-otimização altera apenas o padrão histórico, não a chance matemática de acerto.';
   }
 
-  const detailedExplanation = 
-    `Por que isso importa? Embora combinações como 01-02-03-04-05-06 tenham 1 em 50 milhões isoladamente no papel, ` +
-    `elas pertencem à classe de "sequências contínuas de 6 números", que somadas representam apenas 55 de 50.063.860 combinações (0,0001%). ` +
-    `Já as combinações equilibradas representam mais de 82% de todos os prêmios já entregues.`;
+  const detailedExplanation =
+    `Este índice resume padrões observados em resultados anteriores (sequências, soma, paridade e distribuição). ` +
+    `Ele não é uma probabilidade nem uma previsão. Em um sorteio justo, cada combinação válida tem exatamente a mesma chance individual; ` +
+    `um padrão aparecer mais vezes no agregado ocorre porque essa classe contém mais combinações possíveis, não porque um bilhete específico seja favorecido.`;
 
   return {
     numbers: sorted,
