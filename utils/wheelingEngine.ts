@@ -29,42 +29,42 @@ export interface WheelingPlan {
 export const WHEELING_PLANS_MEGA: WheelingPlan[] = [
   {
     id: 'quadra_if_6',
-    name: 'Fechamento Super Econômico (Quadra se acertar 6)',
-    shortLabel: 'Garante Quadra (6 acertos)',
+    name: 'Cobertura de Quadra (condição: 6 dezenas no pool)',
+    shortLabel: 'Meta: Quadra (6 no pool)',
     targetGuarantee: 'Quadra',
     requiredHits: 6,
     guaranteedHits: 4,
-    description: 'Menor investimento possível. Se as 6 dezenas sorteadas estiverem entre as suas escolhidas, garante 100% pelo menos uma Quadra.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 4 dezenas. A garantia só existe se a auditoria confirmar 100% de cobertura.',
     recommended: true
   },
   {
     id: 'quadra_if_4',
-    name: 'Fechamento Robusto de Quadra (Quadra se acertar 4)',
-    shortLabel: 'Garante Quadra (4 acertos)',
+    name: 'Cobertura de Quadra (condição: 4 dezenas no pool)',
+    shortLabel: 'Meta: Quadra (4 no pool)',
     targetGuarantee: 'Quadra',
     requiredHits: 4,
     guaranteedHits: 4,
-    description: 'Basta acertar 4 dezenas dentre as escolhidas para ter Quadra garantida.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 4 dezenas do pool. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
     id: 'quina_if_6',
-    name: 'Fechamento Equilibrado de Quina (Quina se acertar 6)',
-    shortLabel: 'Garante Quina (6 acertos)',
+    name: 'Cobertura de Quina (condição: 6 dezenas no pool)',
+    shortLabel: 'Meta: Quina (6 no pool)',
     targetGuarantee: 'Quina',
     requiredHits: 6,
     guaranteedHits: 5,
-    description: 'Se as 6 sorteadas estiverem no seu grupo, garante matematicamente pelo menos uma Quina e múltiplas Quadras.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 5 dezenas. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
     id: 'quina_if_5',
-    name: 'Fechamento Blindado de Quina (Quina se acertar 5)',
-    shortLabel: 'Garante Quina (5 acertos)',
+    name: 'Cobertura de Quina (condição: 5 dezenas no pool)',
+    shortLabel: 'Meta: Quina (5 no pool)',
     targetGuarantee: 'Quina',
     requiredHits: 5,
     guaranteedHits: 5,
-    description: 'Basta acertar 5 das dezenas do grupo para garantir 100% Quina.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 5 dezenas do pool. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
@@ -82,32 +82,32 @@ export const WHEELING_PLANS_MEGA: WheelingPlan[] = [
 export const WHEELING_PLANS_LOTOFACIL: WheelingPlan[] = [
   {
     id: 'quadra_if_6',
-    name: 'Fechamento Econômico Lotofácil (14 se acertar 15)',
-    shortLabel: 'Garante 14 (15 acertos)',
+    name: 'Cobertura de 14 pontos (condição: 15 dezenas no pool)',
+    shortLabel: 'Meta: 14 pontos (15 no pool)',
     targetGuarantee: '14 Acertos',
     requiredHits: 15,
     guaranteedHits: 14,
-    description: 'Se as 15 dezenas sorteadas estiverem entre o seu grupo selecionado, garante matematicamente pelo menos um bilhete com 14 acertos.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 14 dezenas. A garantia depende da auditoria confirmar 100%.',
     recommended: true
   },
   {
     id: 'quadra_if_4',
-    name: 'Fechamento de Ponto Fixo (13 se acertar 14)',
-    shortLabel: 'Garante 13 (14 acertos)',
+    name: 'Cobertura de 13 pontos (condição: 14 dezenas no pool)',
+    shortLabel: 'Meta: 13 pontos (14 no pool)',
     targetGuarantee: '13 Acertos',
     requiredHits: 14,
     guaranteedHits: 13,
-    description: 'Basta acertar 14 dezenas dentre as escolhidas para garantir premiações de 13 e 12 pontos com baixo custo.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 13 dezenas. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
     id: 'quina_if_5',
-    name: 'Fechamento Ouro Lotofácil (14 se acertar 14)',
-    shortLabel: 'Garante 14 (14 acertos)',
+    name: 'Cobertura de 14 pontos (condição: 14 dezenas no pool)',
+    shortLabel: 'Meta: 14 pontos (14 no pool)',
     targetGuarantee: '14 Acertos',
     requiredHits: 14,
     guaranteedHits: 14,
-    description: 'Cobertura reforçada: garante 14 pontos acertando 14 dezenas do seu pool.',
+    description: 'Objetivo: cobrir todos os subconjuntos de 14 dezenas do pool. A garantia depende da auditoria confirmar 100%.',
     recommended: false
   },
   {
