@@ -124,22 +124,24 @@ export const WheelingSimulatorView: React.FC<WheelingSimulatorViewProps> = ({
 
     const expectedMin = isLotofacil ? 15 : 6;
     if (testMode === 'latest') {
-      if (!latestDraw?.numbers || latestDraw.numbers.length < expectedMin) return null;
+      if (!latestDraw?.numbers || latestDraw.numbers.length !== expectedMin || new Set(latestDraw.numbers).size !== expectedMin) return null;
       drawn = latestDraw.numbers;
       drawnTrevos = latestDraw.trevos || [];
-      if (isMaisMilionaria && drawnTrevos.length < 2) return null;
+      if (isMaisMilionaria && (drawnTrevos.length !== 2 || new Set(drawnTrevos).size !== 2)) return null;
     } else if (testMode === 'custom') {
       drawn = customTestInput
         .split(/[\\s,;-]+/)
         .map(s => parseInt(s.trim(), 10))
         .filter(n => !isNaN(n) && n >= 1 && n <= maxLimit);
-      if (drawn.length < expectedMin) return null;
+      drawn = [...new Set(drawn)];
+      if (drawn.length !== expectedMin) return null;
       if (isMaisMilionaria) {
         drawnTrevos = customTrevoTestInput
           .split(/[\\s,;-]+/)
           .map(s => parseInt(s.trim(), 10))
           .filter(n => !isNaN(n) && n >= 1 && n <= 6);
-        if (drawnTrevos.length < 2) return null;
+        drawnTrevos = [...new Set(drawnTrevos)];
+        if (drawnTrevos.length !== 2) return null;
       }
     }
 
